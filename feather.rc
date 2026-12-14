@@ -15,6 +15,7 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Feather"
       VALUE "ProductName", "Feather"
+      VALUE "LegalCopyright", "Copyright (c) 2026 sKittyKat. MIT License."
       VALUE "FileVersion", "0.1.0"
       VALUE "ProductVersion", "0.1.0"
       VALUE "OriginalFilename", "feather.exe"

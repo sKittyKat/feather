@@ -265,5 +265,6 @@ Run the tests with `cargo test`.
 
 Feather is open source under the [MIT License](LICENSE): you may use, copy, change and share it,
 including in your own projects, as long as the copyright notice and license text come along. It
-comes with no warranty. The WebView2 engine it runs on is Microsoft's and comes with Windows; it
+comes with no warranty. The license text is also built into Feather (its About page) and named
+in both programs' file details (right-click > Properties > Details). The WebView2 engine it runs on is Microsoft's and comes with Windows; it
 isn't part of Feather.

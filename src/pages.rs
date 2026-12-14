@@ -115,6 +115,8 @@ fn page_data(page: &str, store: &SharedStore) -> serde_json::Value {
         "about" => json!({
             "version": env!("CARGO_PKG_VERSION"),
             "engine": wry::webview_version().unwrap_or_else(|_| "unknown".into()),
+            // Built into the program: MIT asks that the notice goes along with every copy.
+            "license": include_str!("../LICENSE"),
         }),
         _ => json!({}),
     }

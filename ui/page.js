@@ -252,6 +252,8 @@
           ].map((t) => el("li", { text: t })))),
         el("h2", { text: "Keyboard shortcuts" }),
         el("div", { class: "card" }, el("table", { class: "keys" }, ...keys.map(([a, b]) => el("tr", null, el("td", { text: a }), el("td", null, ...b.split(" / ").flatMap((k, i) => (i ? [" / ", el("kbd", { text: k })] : [el("kbd", { text: k })]))))))),
+        el("h2", { text: "License" }),
+        el("div", { class: "card" }, el("div", { class: "license", text: data.license.trim() })),
       );
     },
 
