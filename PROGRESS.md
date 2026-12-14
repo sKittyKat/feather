@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-15 00:57 · 54 completed · 2 in progress · 0 not started
+Updated 2026-12-15 00:58 · 56 completed · 0 in progress · 0 not started
 
 ## To do
 
@@ -57,8 +57,8 @@ Updated 2026-12-15 00:57 · 54 completed · 2 in progress · 0 not started
 | 21 | Test run of the browser | Completed | 2026-12-14 22:14 |
 | 22 | README with features and shortcuts | Completed | 2026-12-14 22:12 |
 | 54 | Keep the user name and folder paths out of the shared programs | Completed | 2026-12-15 00:57 |
-| 55 | Make the GitHub repository public | In Progress |  |
-| 56 | Publish the v0.1.0 GitHub release with FeatherSetup.exe | In Progress |  |
+| 55 | Make the GitHub repository public | Completed | 2026-12-15 00:58 |
+| 56 | Publish the v0.1.0 GitHub release with FeatherSetup.exe | Completed | 2026-12-15 00:58 |
 
 ## Security
 
