@@ -11,6 +11,7 @@
 compile_error!("Feather runs on Windows: it uses the WebView2 (Chromium) engine.");
 
 mod engine;
+mod instance;
 mod nav;
 mod pages;
 mod store;
@@ -70,6 +71,8 @@ enum Ev {
     Audio(TabId, bool),
     /// Some window came to the front: refresh the window buttons' active look.
     Foreground,
+    /// Links handed over by another copy of Feather (see instance.rs).
+    Open(Vec<String>),
 }
 
 #[derive(Deserialize)]
@@ -1125,6 +1128,7 @@ impl App {
             }
             Ev::Cmd(cmd) => self.run(&cmd, cf),
             Ev::Foreground => self.push_frame(),
+            Ev::Open(links) => self.open_links(links),
             Ev::PageFullscreen(id, on) => {
                 if self.active_tab().is_some_and(|t| t.id == id) || !on {
                     self.page_fullscreen = on;
@@ -1445,13 +1449,28 @@ impl App {
             }
         }
         // A link passed on the command line (e.g. when set as default browser) opens in a new tab.
-        let arg = std::env::args().nth(1).filter(|a| !a.starts_with('-'));
-        let engine_name = self.store.lock().unwrap().settings.search_engine.clone();
-        if let Some(url) = arg.and_then(|a| nav::resolve_input(&a, &engine_name)) {
-            self.new_tab(Some(url), false, false, false);
-        } else if self.tabs.is_empty() {
+        self.open_links(instance::launch_links());
+        if self.tabs.is_empty() {
             self.new_tab(None, false, false, false);
         }
+    }
+
+    /// Opens each link in a new tab, checked like text typed into the address bar, then brings the
+    /// window forward. Used for the links Feather starts with and for those another copy hands over.
+    fn open_links(&mut self, links: Vec<String>) {
+        let engine_name = self.store.lock().unwrap().settings.search_engine.clone();
+        for link in links {
+            if link.len() > store::MAX_URL {
+                continue;
+            }
+            if let Some(url) = nav::resolve_input(&link, &engine_name) {
+                self.new_tab(Some(url), false, false, false);
+            }
+        }
+        if self.window.is_minimized() {
+            self.window.set_minimized(false);
+        }
+        self.window.set_focus();
     }
 }
 
@@ -1461,6 +1480,10 @@ fn logical_size(window: &Window) -> (f64, f64) {
 }
 
 fn main() {
+    // Already running? Hand it the link and stop here.
+    if !instance::claim(&instance::launch_links()) {
+        return;
+    }
     if wry::webview_version().is_err() {
         let _ = engine::confirm(
             0,
@@ -1494,6 +1517,10 @@ fn main() {
         let p = Mutex::new(proxy.clone());
         engine::on_foreground_change(move || {
             let _ = p.lock().unwrap().send_event(Ev::Foreground);
+        });
+        let p = Mutex::new(proxy.clone());
+        instance::listen(move |links| {
+            let _ = p.lock().unwrap().send_event(Ev::Open(links));
         });
     }
 

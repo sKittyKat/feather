@@ -7,6 +7,40 @@ Feather is a small Rust program (the window, tabs, toolbar, settings and safety 
 by Microsoft. Websites get the same engine as Chrome: modern JavaScript, video and audio,
 WebGL/WebGPU, PDF viewing, DevTools and so on. Feather itself is a single small `.exe`.
 
+## Install
+
+Run **FeatherSetup.exe** (1.6 MB) and click **Install**. Feather installs for you only, so it
+needs no admin rights. Setup:
+
+- copies Feather to `%LOCALAPPDATA%\Programs\Feather` (about 1.6 MB on disk);
+- adds Feather to the Start menu, and to your desktop if you leave that switch on;
+- registers Feather with Windows as a browser, so you can choose it in **Settings > Apps >
+  Default apps** (the finished screen has a button that opens Feather's page there). Windows
+  never lets an app make itself the default: you choose it. Feather is also offered under
+  "Open with" for web pages, PDFs and SVG/WebP images, and Win+R `feather` starts it;
+- lists Feather in **Settings > Apps > Installed apps**, with Uninstall.
+
+Setup checks that it arrived whole before installing anything. If Feather is open, Setup closes
+it first, the same way its own close button does, so your tabs are saved.
+
+**Updating**: run a newer FeatherSetup.exe. It replaces Feather and keeps your bookmarks,
+history, settings and tabs.
+
+**Uninstalling**: use Settings > Apps > Installed apps > Feather > Uninstall. Your browsing
+data is kept unless you switch on **Also delete browsing data**. Then it goes to the Recycle
+Bin, so you can still restore it. Nothing else is left behind: the program folder, shortcuts and
+Windows registrations are all removed.
+
+For scripted installs: `FeatherSetup.exe --silent` (add `--desktop` for the desktop shortcut),
+and `%LOCALAPPDATA%\Programs\Feather\uninstall.exe --uninstall --silent` (add `--delete-data`
+to remove browsing data too).
+
+FeatherSetup.exe isn't signed with a code-signing certificate. When it was downloaded from the
+internet, SmartScreen may show "Windows protected your PC" the first time: click **More info**,
+check the details, then **Run anyway**.
+
+You can also skip Setup and run `feather.exe` directly from any folder of its own.
+
 ## Features
 
 - Tabs: new, close, reopen closed tab, switch with the keyboard, middle-click to close,
@@ -19,6 +53,8 @@ WebGL/WebGPU, PDF viewing, DevTools and so on. Feather itself is a single small 
 - Downloads saved to your Downloads folder, with a downloads page
 - Incognito tabs: nothing is written to disk
 - Restores your tabs from last time
+- One Feather at a time: a link or file opened from another app opens as a new tab in the
+  Feather that's already running, and brings it to the front
 - Zoom, find in page, print, full screen, DevTools
 - Settings page, About page with all shortcuts
 
@@ -153,20 +189,23 @@ Translate, or casting. Its memory use starts at roughly 100 MB, because the Chro
 itself always runs a few helper processes (browser, GPU, network, storage). Each open site adds
 its own process on top.
 
-Keep `feather.exe` in its own folder (not in Downloads), like any program: Windows looks for
-some system files next to the program first.
+If you don't use Setup, keep `feather.exe` in its own folder (not in Downloads), like any
+program: Windows looks for some system files next to the program first.
 
 ## Requirements
 
 - Windows 10 or 11 (64-bit)
 - Microsoft Edge WebView2 Runtime: already installed on Windows 11 and on most Windows 10 PCs.
-  If it's missing, Feather says so on start.
+  If it's missing, Feather says so on start, and Setup offers to open Microsoft's download page.
 
 ## Your data
 
 Settings, bookmarks, history, the download list and your open tabs are saved as JSON files in
 `%LOCALAPPDATA%\Feather`. The engine's cookies and cache live in the `engine` folder inside it.
 Delete `%LOCALAPPDATA%\Feather` (with Feather closed) to reset Feather completely.
+
+Setup's own window uses a small throwaway folder, `Feather Setup`, in your Temp folder. Windows'
+disk cleanup removes it like any other temporary file.
 
 ## Building from source
 
@@ -179,6 +218,15 @@ Delete `%LOCALAPPDATA%\Feather` (with Feather closed) to reset Feather completel
 
    The browser is then `target\release\feather.exe`. It is a normal Windows app: no console
    window opens with it.
+
+3. To build the installer as well, run:
+
+   ```powershell
+   .\make-installer.ps1
+   ```
+
+   It builds both programs and packs `feather.exe` into `FeatherSetup.exe` in this folder,
+   with a checksum Setup verifies before it installs.
 
 The app icon is embedded by `build.rs` with `rc.exe` from the Windows SDK (installed with the
 Build Tools). Without it, Feather still builds, just without the icon.
@@ -204,4 +252,9 @@ Run the tests with `cargo test`.
 | `src/smooth_video.js` | Picks a video format your graphics chip can decode (YouTube only) |
 | `ui/` | Toolbar and internal pages (HTML, CSS, JavaScript) |
 | `logo/` | The logo: SVGs, the app icon, `feather.ico`, and the scripts that draw them |
-| `build.rs`, `feather.rc` | Embed the app icon and file details into `feather.exe` |
+| `src/instance.rs` | One Feather at a time: hands links to the Feather already running |
+| `setup/main.rs` | Feather Setup: its window, and the silent and packing modes |
+| `setup/system.rs` | What Setup does: copy, shortcuts, Windows registration, uninstall (with tests) |
+| `setup/ui.html` | Setup's screens (install, progress, done, uninstall, error), light and dark |
+| `make-installer.ps1` | Builds `FeatherSetup.exe` |
+| `build.rs`, `feather.rc`, `setup/setup.rc` | Embed the icon, file details (and Setup's manifest) into each program |

@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="color-scheme" content="light dark">
+<title>Feather Setup</title>
+<style>
+/* Feather Setup, in the same macOS-style look as Feather itself. */
+:root {
+  --bg: #f5f5f7;
+  --card: #ffffff;
+  --text: #1d1d1f;
+  --muted: #6e6e73;
+  --faint: #86868b;
+  --line: rgba(0, 0, 0, .08);
+  --fill: rgba(118, 118, 128, .12);
+  --fill-hover: rgba(118, 118, 128, .2);
+  --accent: #0071e3;
+  --accent-hover: #0077ed;
+  --ring: rgba(0, 113, 227, .4);
+  --green: #34c759;
+  --red: #ff3b30;
+  --red-hover: #ff4f45;
+  --switch-off: #e3e3e6;
+  --light-off: #d1d1d6;
+  --card-shadow: 0 0 0 .5px rgba(0, 0, 0, .06), 0 1px 2px rgba(0, 0, 0, .04), 0 4px 14px rgba(0, 0, 0, .04);
+  --icon-shadow: drop-shadow(0 10px 18px rgba(0, 64, 140, .25)) drop-shadow(0 2px 3px rgba(0, 0, 0, .12));
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1e20;
+    --card: #2c2c2e;
+    --text: #f5f5f7;
+    --muted: #a1a1a6;
+    --faint: #7c7c80;
+    --line: rgba(255, 255, 255, .08);
+    --fill: rgba(118, 118, 128, .24);
+    --fill-hover: rgba(118, 118, 128, .34);
+    --ring: rgba(64, 156, 255, .5);
+    --green: #30d158;
+    --red: #ff453a;
+    --red-hover: #ff5b52;
+    --switch-off: #48484c;
+    --light-off: #4a4a4e;
+    --card-shadow: 0 0 0 .5px rgba(255, 255, 255, .07), 0 4px 14px rgba(0, 0, 0, .18);
+    --icon-shadow: drop-shadow(0 10px 20px rgba(0, 0, 0, .5)) drop-shadow(0 2px 3px rgba(0, 0, 0, .3));
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; overflow: hidden; }
+body {
+  background: var(--bg); color: var(--text);
+  font: 13px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none; cursor: default;
+  display: flex; flex-direction: column;
+}
+button, input { font: inherit; color: inherit; }
+svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+[hidden] { display: none !important; }
+:focus { outline: none; }
+/* A soft ring like macOS, only when you move around with the keyboard. */
+:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--ring); }
+.row:focus-visible { box-shadow: inset 0 0 0 3px var(--ring); }
+
+/* ---------- window buttons ---------- */
+header { height: 44px; flex: none; display: flex; align-items: center; padding: 0 16px; }
+#lights { display: flex; gap: 8px; }
+.light {
+  position: relative; width: 12px; height: 12px; padding: 0;
+  border: 0; border-radius: 50%;
+  display: grid; place-items: center;
+  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .2);
+  color: rgba(0, 0, 0, .55);
+}
+.light::before { content: ""; position: absolute; inset: -4px; border-radius: 50%; }
+.light.close { background: #ff5f57; }
+.light.min { background: #febc2e; }
+.light.zoom { background: var(--light-off); box-shadow: none; }
+.light svg { width: 8px; height: 8px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; opacity: 0; }
+#lights:hover .light:not(:disabled) svg, .light:focus-visible svg { opacity: 1; }
+.light:active:not(:disabled) { filter: brightness(.85); }
+body.inactive #lights:not(:hover) .light { background: var(--light-off); box-shadow: none; }
+body.busy .light.close { background: var(--light-off); box-shadow: none; }
+
+/* ---------- layout ---------- */
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 2px 36px 30px; }
+.hero { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.app {
+  position: relative; width: 92px; height: 92px;
+  filter: var(--icon-shadow);
+  animation: arrive .6s cubic-bezier(.2, .8, .2, 1) both;
+}
+.app > svg { width: 100%; height: 100%; display: block; transition: filter .5s ease, opacity .5s ease; }
+.app.gone > svg { filter: grayscale(1); opacity: .5; }
+h1 {
+  margin: 20px 0 3px;
+  font: 600 25px/1.2 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  letter-spacing: -.02em;
+}
+.sub { margin: 0; color: var(--muted); font-size: 14px; max-width: 42ch; }
+.meta { margin: 8px 0 0; color: var(--faint); font-size: 12px; }
+.meta:empty { display: none; }
+.swap { transition: opacity .16s ease; }
+.swap.out { opacity: 0; }
+
+/* the check (or the "!") that lands on the icon */
+.badge {
+  position: absolute; right: -7px; bottom: -7px;
+  width: 32px; height: 32px; border-radius: 50%;
+  display: grid; place-items: center;
+  border: 3px solid var(--bg);
+  color: #fff;
+  transform: scale(0); opacity: 0;
+}
+.badge svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.badge.ok { background: var(--green); }
+.badge.bad { background: var(--red); }
+.badge.on { animation: pop .45s cubic-bezier(.3, 1.5, .5, 1) .05s forwards; }
+.badge.ok.on path { stroke-dasharray: 22; stroke-dashoffset: 22; animation: draw .32s ease-out .3s forwards; }
+
+/* ---------- panels: one at a time below the icon ---------- */
+.stage { flex: 1; width: 100%; display: flex; flex-direction: column; margin-top: 26px; min-height: 0; }
+.panel { display: none; flex: 1; flex-direction: column; }
+.panel.on { display: flex; animation: rise .34s cubic-bezier(.2, .8, .2, 1) both; }
+
+.card { background: var(--card); border-radius: 12px; box-shadow: var(--card-shadow); overflow: hidden; }
+.row {
+  width: 100%; min-height: 56px;
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 14px;
+  border: 0; background: none; text-align: left;
+}
+.row + .row { box-shadow: inset 0 1px 0 var(--line); }
+.row.press { transition: background-color .12s; }
+.row.press:hover { background: var(--fill); }
+.row.press:active { background: var(--fill-hover); }
+label.row { cursor: default; }
+.glyph {
+  width: 30px; height: 30px; border-radius: 8px; flex: none;
+  display: grid; place-items: center;
+  color: #fff;
+}
+.glyph svg.i { width: 17px; height: 17px; stroke-width: 1.7; }
+.glyph.blue { background: linear-gradient(#2a8cff, #0071e3); }
+.glyph.grey { background: linear-gradient(#a2a2a8, #8e8e93); }
+.glyph.red { background: linear-gradient(#ff6b61, #ff3b30); }
+.glyph.green { background: linear-gradient(#4cd471, #28b84c); }
+.label { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.label b { font-weight: 500; font-size: 13.5px; }
+.label small { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chev { width: 14px; height: 14px; color: var(--faint); }
+
+/* switch */
+input[type=checkbox] {
+  appearance: none; margin: 0; flex: none;
+  width: 38px; height: 22px; border-radius: 11px;
+  background: var(--switch-off);
+  position: relative;
+  transition: background-color .2s;
+}
+input[type=checkbox]::after {
+  content: ""; position: absolute; top: 2px; left: 2px;
+  width: 18px; height: 18px; border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .22), 0 0 0 .5px rgba(0, 0, 0, .05);
+  transition: transform .22s cubic-bezier(.3, 1.3, .5, 1);
+}
+input[type=checkbox]:checked { background: var(--accent); }
+input[type=checkbox]:checked::after { transform: translateX(16px); }
+input.danger:checked { background: var(--red); }
+
+.note {
+  margin: 12px 2px 0; display: flex; gap: 8px; align-items: flex-start;
+  color: var(--muted); font-size: 12px;
+}
+.note svg.i { width: 15px; height: 15px; margin-top: 1px; color: var(--accent); }
+.fine { margin: 14px 0 0; text-align: center; color: var(--faint); font-size: 12px; }
+
+.actions { margin-top: auto; display: flex; justify-content: center; gap: 10px; padding-top: 18px; }
+.btn {
+  height: 38px; min-width: 150px; padding: 0 22px;
+  border: 0; border-radius: 10px;
+  background: var(--fill); color: var(--text);
+  font-size: 13.5px; font-weight: 500;
+  transition: background-color .12s, transform .08s;
+}
+.btn:hover { background: var(--fill-hover); }
+.btn:active { transform: scale(.98); }
+.btn.primary { background: var(--accent); color: #fff; font-weight: 600; min-width: 210px; }
+.actions .btn + .btn.primary { min-width: 150px; }
+.btn.primary:hover { background: var(--accent-hover); }
+.btn.destructive { background: var(--red); color: #fff; font-weight: 600; }
+.btn.destructive:hover { background: var(--red-hover); }
+
+/* progress */
+.working { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; padding-bottom: 46px; }
+.track { width: 260px; height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; }
+.bar { height: 100%; width: 0; border-radius: 3px; background: var(--accent); transition: width .45s cubic-bezier(.3, .7, .3, 1); }
+.stepline { margin: 12px 0 0; color: var(--muted); font-size: 12.5px; min-height: 18px; }
+
+.message {
+  margin: 0; padding: 12px 14px;
+  color: var(--muted); font-size: 12.5px;
+  user-select: text; cursor: text; overflow-wrap: anywhere; white-space: pre-line;
+}
+
+@keyframes arrive { from { opacity: 0; transform: translateY(8px) scale(.94); } }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+@keyframes pop { from { transform: scale(.3); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; transition-duration: .01ms !important; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div id="lights">
+    <button class="light close" id="close" aria-label="Close" title="Close"><svg viewBox="0 0 8 8"><path d="M1.8 1.8l4.4 4.4M6.2 1.8L1.8 6.2"/></svg></button>
+    <button class="light min" id="min" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 8 8"><path d="M1.5 4h5"/></svg></button>
+    <button class="light zoom" disabled aria-hidden="true" tabindex="-1"></button>
+  </div>
+</header>
+
+<main>
+  <div class="hero">
+    <div class="app" id="app" aria-hidden="true">
+      <svg viewBox="8 8 240 240">
+        <rect x="8" y="8" width="240" height="240" rx="54" fill="#0071e3"/>
+        <path fill="#fff" d="M198.91 52.00A107.07 107.07 0 0 1 187.62 119.50L136.87 119.50L173.00 83.36A3.86 3.86 0 0 0 167.55 77.91L89.82 155.64A3.86 3.86 0 0 0 95.27 161.09L129.15 127.21L183.08 127.21A107.07 107.07 0 0 1 82.21 175.52L55.73 202.00A4.82 4.82 0 0 1 48.91 195.18L78.04 166.05A152.97 152.97 0 0 1 198.91 52.00Z"/>
+      </svg>
+      <div class="badge" id="badge"><svg viewBox="0 0 16 16"><path id="badge-path" d="M3.5 8.4l3 3 6-6.6"/></svg></div>
+    </div>
+    <h1 id="title" class="swap">Feather</h1>
+    <p id="sub" class="sub swap">A light, private web browser.</p>
+    <p id="meta" class="meta swap"></p>
+  </div>
+
+  <div class="stage">
+    <!-- install -->
+    <section class="panel" id="p-install">
+      <div class="card">
+        <label class="row">
+          <span class="glyph blue"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/></svg></span>
+          <span class="label"><b>Desktop shortcut</b><small>Start Feather from your desktop</small></span>
+          <input type="checkbox" id="desktop" role="switch" aria-label="Desktop shortcut">
+        </label>
+        <div class="row">
+          <span class="glyph grey"><svg class="i" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg></span>
+          <span class="label"><b>Location</b><small id="where"></small></span>
+        </div>
+      </div>
+      <p class="note running" hidden><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.1"/></svg><span>Feather is open. It closes first and keeps your tabs.</span></p>
+      <p class="fine" id="fine"></p>
+      <div class="actions"><button class="btn primary" id="install">Install</button></div>
+    </section>
+
+    <!-- uninstall -->
+    <section class="panel" id="p-uninstall">
+      <div class="card">
+        <label class="row">
+          <span class="glyph red"><svg class="i" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V5.2c0-.7.5-1.2 1.2-1.2h2.6c.7 0 1.2.5 1.2 1.2V7M6.5 7l.8 11.3a2 2 0 0 0 2 1.7h5.4a2 2 0 0 0 2-1.7L17.5 7M10.2 11v5M13.8 11v5"/></svg></span>
+          <span class="label"><b>Also delete browsing data</b><small>Bookmarks, history, settings and cookies</small></span>
+          <input type="checkbox" id="deldata" class="danger" role="switch" aria-label="Also delete browsing data">
+        </label>
+      </div>
+      <p class="note running" hidden><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.1"/></svg><span>Feather is open. It closes first.</span></p>
+      <p class="fine" id="datafine">Your data is kept, ready if you install Feather again.</p>
+      <div class="actions"><button class="btn" id="cancel">Cancel</button><button class="btn destructive" id="uninstall">Uninstall</button></div>
+    </section>
+
+    <!-- working -->
+    <section class="panel" id="p-working">
+      <div class="working" role="status" aria-live="polite">
+        <div class="track"><div class="bar" id="bar"></div></div>
+        <p class="stepline" id="stepline">Getting ready…</p>
+      </div>
+    </section>
+
+    <!-- installed -->
+    <section class="panel" id="p-installed">
+      <div class="card">
+        <button class="row press" id="defaults">
+          <span class="glyph green"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M15.4 8.6l-1.9 4.9-4.9 1.9 1.9-4.9z"/></svg></span>
+          <span class="label"><b>Make Feather your default browser</b><small>Choose it in Windows Settings</small></span>
+          <svg class="i chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+        </button>
+      </div>
+      <div class="actions"><button class="btn" id="done">Done</button><button class="btn primary" id="open">Open Feather</button></div>
+    </section>
+
+    <!-- removed -->
+    <section class="panel" id="p-removed">
+      <div class="actions"><button class="btn primary" id="finish">Close</button></div>
+    </section>
+
+    <!-- failed -->
+    <section class="panel" id="p-failed">
+      <div class="card"><p class="message" id="error"></p></div>
+      <div class="actions"><button class="btn" id="giveup">Close</button><button class="btn primary" id="retry">Try Again</button></div>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+const S = /*STATE*/{};
+const $ = (id) => document.getElementById(id);
+const post = (cmd, extra = {}) => window.ipc.postMessage(JSON.stringify({ cmd, ...extra }));
+const install = S.mode === "install";
+let current = "", busy = false, began = 0, pct = 0, lastAction = null;
+
+function hero(title, sub, meta = "") {
+  const parts = [[$("title"), title], [$("sub"), sub], [$("meta"), meta]].filter(([el, text]) => el.textContent !== text);
+  if (!parts.length) return;
+  parts.forEach(([el]) => el.classList.add("out"));
+  setTimeout(() => parts.forEach(([el, text]) => { el.textContent = text; el.classList.remove("out"); }), current ? 160 : 0);
+}
+
+function show(name) {
+  current = name;
+  document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("on", p.id === "p-" + name));
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+}
+
+/* The main button of the screen: what Enter presses. */
+const mainButton = () => document.querySelector("#p-" + current + " .btn.primary, #p-" + current + " .btn.destructive");
+
+function badge(kind) {
+  const b = $("badge");
+  b.className = "badge";
+  $("badge-path").setAttribute("d", kind === "bad" ? "M8 4v5M8 12v.1" : "M3.5 8.4l3 3 6-6.6");
+  if (kind) { void b.offsetWidth; b.className = "badge on " + kind; }
+}
+
+function setBusy(on) {
+  busy = on;
+  document.body.classList.toggle("busy", on);
+  $("close").disabled = on;
+}
+
+function bar(to) {
+  pct = Math.max(pct, to);
+  $("bar").style.width = pct + "%";
+}
+
+/* ---------- first screen ---------- */
+function start() {
+  badge(null);
+  document.querySelectorAll(".running").forEach((n) => (n.hidden = !S.running));
+  if (install) {
+    const same = S.installed !== null && S.installed === S.version;
+    const update = S.installed !== null && !same;
+    hero(update ? "Update Feather" : "Feather",
+      "A light, private web browser.",
+      update && S.installed ? `Version ${S.installed} → ${S.version}` : same ? `Version ${S.version} is installed` : `Version ${S.version}`);
+    $("install").textContent = update ? "Update" : same ? "Reinstall" : "Install";
+    $("desktop").checked = S.installed === null ? true : S.desktopShortcut;
+    $("where").textContent = S.shortLocation.join(" › ");
+    $("where").title = S.location;
+    $("fine").textContent = `For you only · no admin rights needed · ${S.sizeMb} MB`;
+    show("install");
+  } else {
+    hero("Uninstall Feather?", "Feather will be removed from this PC.");
+    show("uninstall");
+  }
+}
+
+$("deldata").addEventListener("change", (e) => {
+  $("datafine").textContent = e.target.checked
+    ? "Your data goes to the Recycle Bin, so you can still restore it."
+    : "Your data is kept, ready if you install Feather again.";
+});
+
+/* ---------- the work ---------- */
+function work(cmd, extra, title) {
+  lastAction = () => work(cmd, extra, title);
+  setBusy(true);
+  began = performance.now();
+  pct = 0;
+  $("bar").style.width = "0";
+  $("stepline").textContent = "Getting ready…";
+  hero(title, install ? "This only takes a moment." : "Just a moment.");
+  badge(null);
+  show("working");
+  requestAnimationFrame(() => bar(12));
+  post(cmd, extra);
+}
+
+window.setup = {
+  step(text) {
+    $("stepline").textContent = text + "…";
+    bar(Math.min(88, pct + 24));
+  },
+  done() {
+    bar(100);
+    // Let the bar finish filling, so the change of screen reads as "done", not as a flicker.
+    const wait = Math.max(0, 750 - (performance.now() - began)) + 420;
+    setTimeout(() => {
+      setBusy(false);
+      badge("ok");
+      if (install) {
+        const desktop = $("desktop").checked;
+        hero("Feather is ready", desktop ? "Find it in the Start menu and on your desktop." : "Find it in the Start menu.");
+        show("installed");
+      } else {
+        $("app").classList.add("gone");
+        hero("Feather is removed", $("deldata").checked
+          ? "Your browsing data is in the Recycle Bin."
+          : "Your bookmarks, history and settings are kept.");
+        show("removed");
+      }
+    }, wait);
+  },
+  failed(message) {
+    setBusy(false);
+    badge("bad");
+    hero(install ? "Couldn't install Feather" : "Couldn't uninstall Feather", "Setup stopped before it finished.");
+    $("error").textContent = message;
+    show("failed");
+  },
+  active(on) { document.body.classList.toggle("inactive", !on); },
+};
+
+/* ---------- buttons and keys ---------- */
+$("install").onclick = () => work("install", { desktop: $("desktop").checked }, $("install").textContent === "Update" ? "Updating Feather" : "Installing Feather");
+$("uninstall").onclick = () => work("uninstall", { deleteData: $("deldata").checked }, "Uninstalling Feather");
+$("open").onclick = () => post("open");
+$("defaults").onclick = () => post("defaults");
+$("retry").onclick = () => (lastAction ? lastAction() : start());
+for (const id of ["close", "cancel", "done", "finish", "giveup"]) $(id).onclick = () => { if (!busy) post("close"); };
+$("min").onclick = () => post("minimize");
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !busy) post("close");
+  if (e.key === "Enter" && !busy && !e.target.closest("button, input")) {
+    e.preventDefault();
+    mainButton()?.click();
+  }
+  if ((e.ctrlKey || e.altKey) && ["r", "p", "f", "s", "u"].includes(e.key.toLowerCase())) e.preventDefault();
+});
+// Drag the window by any empty spot, like a macOS sheet.
+document.addEventListener("mousedown", (e) => {
+  if (e.button === 0 && !e.target.closest("button, input, label, .message")) post("drag");
+});
+document.addEventListener("contextmenu", (e) => e.preventDefault());
+
+start();
+// Show the window once this page has drawn its first frame.
+requestAnimationFrame(() => requestAnimationFrame(() => post("ready")));
+</script>
+</body>
+</html>

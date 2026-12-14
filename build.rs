@@ -1,12 +1,14 @@
-//! Compiles feather.rc (the app icon and file details) with the Windows SDK's rc.exe and links it in.
-//! No extra crates: if rc.exe can't be found the build still works, just without the icon.
+//! Compiles the Windows resources with the Windows SDK's rc.exe and links each into its program:
+//! feather.rc (icon, file details) into Feather, setup/setup.rc (icon, file details, manifest) into
+//! Feather Setup. No extra crates: if rc.exe can't be found the build still works, just without them.
 
 use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    println!("cargo:rerun-if-changed=feather.rc");
-    println!("cargo:rerun-if-changed=logo/feather.ico");
+    for f in ["feather.rc", "logo/feather.ico", "setup/setup.rc", "setup/setup.manifest"] {
+        println!("cargo:rerun-if-changed={f}");
+    }
     let target = std::env::var("TARGET").unwrap_or_default();
     if !target.contains("windows-msvc") {
         return;
@@ -15,18 +17,21 @@ fn main() {
         println!("cargo:warning=rc.exe (Windows SDK) not found: building without the app icon");
         return;
     };
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("feather.res");
-    let ok = Command::new(&rc)
-        .args(["/nologo", "/fo"])
-        .arg(&out)
-        .arg("feather.rc")
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if ok {
-        println!("cargo:rustc-link-arg-bins={}", out.display());
-    } else {
-        println!("cargo:warning=rc.exe failed: building without the app icon");
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    for (bin, script, res) in [("feather", "feather.rc", "feather.res"), ("feather-setup", "setup/setup.rc", "setup.res")] {
+        let out = out_dir.join(res);
+        let ok = Command::new(&rc)
+            .args(["/nologo", "/fo"])
+            .arg(&out)
+            .arg(script)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            println!("cargo:rustc-link-arg-bin={bin}={}", out.display());
+        } else {
+            println!("cargo:warning=rc.exe failed on {script}: building {bin} without it");
+        }
     }
 }
 

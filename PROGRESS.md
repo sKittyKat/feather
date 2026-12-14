@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-15 00:19 · 46 completed · 0 in progress · 0 not started
+Updated 2026-12-15 00:49 · 53 completed · 0 in progress · 0 not started
 
 ## To do
 
@@ -95,3 +95,15 @@ Updated 2026-12-15 00:19 · 46 completed · 0 in progress · 0 not started
 | 44 | No console window in any build | Completed | 2026-12-15 00:19 |
 | 45 | Update the README for the new look, logo and heavy-site work | Completed | 2026-12-15 00:19 |
 | 46 | Push the project to the sKittyKat GitHub | Completed | 2026-12-15 00:19 |
+
+## Installer
+
+| # | Task | Status | Completed |
+|---|------|--------|-----------|
+| 47 | Open links from other apps in the running Feather (one Feather at a time) | Completed | 2026-12-15 00:49 |
+| 48 | Feather Setup: per-user install, Start menu and desktop shortcuts, register as a browser | Completed | 2026-12-15 00:49 |
+| 49 | Installer UI in Feather's macOS style: install, progress, done, uninstall and error screens, light and dark | Completed | 2026-12-15 00:49 |
+| 50 | Uninstaller: closes Feather gracefully, optional data removal to the Recycle Bin, removes itself | Completed | 2026-12-15 00:49 |
+| 51 | Pack FeatherSetup.exe with a checksum (make-installer.ps1) | Completed | 2026-12-15 00:49 |
+| 52 | Test install, update, failure, open-with and uninstall, with the UI and silently | Completed | 2026-12-15 00:49 |
+| 53 | Document installing, updating and uninstalling in the README | Completed | 2026-12-15 00:49 |
