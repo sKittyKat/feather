@@ -1,0 +1,6 @@
+# Build output
+/target
+/feather.exe
+
+# Logo working previews (the SVGs, icon PNGs and feather.ico are the sources)
+/logo/renders/

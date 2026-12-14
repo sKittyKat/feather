@@ -1,0 +1,644 @@
+//! Direct WebView2 (Chromium) controls that wry does not expose: security settings, tracking
+//! prevention, our own navigation and pop-up policy, keyboard shortcuts, sleeping tabs and
+//! memory measurement / trimming.
+
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::*;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::Win32::System::ProcessStatus::{K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_VM_READ};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
+use wry::{WebView, WebViewExtWindows};
+
+/// Chromium switches for every webview (they share one engine, so they must all match).
+/// Memory: no spare pre-started renderer, no back/forward page cache, one process per site.
+/// V8 keeps its normal heap sizing on purpose: `--optimize-for-size` shrinks the young generation
+/// to 1 MB, so script-heavy sites (YouTube, web apps) garbage-collect constantly and stutter.
+/// Memory is saved where it costs no smoothness instead: hidden tabs drop to a low memory target,
+/// then sleep, then unload. Privacy: no hyperlink-auditing pings. Edge's out-of-process mini menus
+/// stay off as in wry's defaults. SmartScreen is deliberately left ON (wry turns it off).
+pub const ENGINE_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,SpareRendererForSitePerProcess,BackForwardCache,Translate,MediaRouter,OptimizationHints --process-per-site --no-pings";
+
+/// Whether Feather's window (or a window it owns, such as the find bar) is the one in front.
+/// tao's own "focused" turns false as soon as a page or the toolbar takes the keyboard focus,
+/// so it can't tell whether the window is active.
+pub fn is_foreground(hwnd: isize) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        fg.0 as isize == hwnd || GetAncestor(fg, GA_ROOTOWNER).0 as isize == hwnd
+    }
+}
+
+static ON_FOREGROUND: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Calls `f` whenever any window comes to the front (Windows tells the UI thread's message loop).
+pub fn on_foreground_change(f: impl Fn() + Send + Sync + 'static) {
+    unsafe extern "system" fn changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+        if let Some(f) = ON_FOREGROUND.get() {
+            f();
+        }
+    }
+    if ON_FOREGROUND.set(Box::new(f)).is_ok() {
+        unsafe {
+            SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(changed), 0, 0, WINEVENT_OUTOFCONTEXT);
+        }
+    }
+}
+
+/// Runs in every page and frame at document start; acts only on YouTube (see the file).
+pub const SMOOTH_VIDEO_JS: &str = include_str!("smooth_video.js");
+
+pub struct NavRequest {
+    pub url: String,
+    pub nav_id: u64,
+    pub history_nav: bool,
+    pub redirected: bool,
+    pub user_initiated: bool,
+}
+
+pub struct PopupRequest {
+    pub url: String,
+    pub user_initiated: bool,
+    pub background: bool,
+}
+
+/// Callbacks for one tab. They run on the UI thread inside engine events, so they must only
+/// decide quickly and post events; they must never touch webviews directly.
+pub struct TabHooks {
+    pub on_navigate: Box<dyn FnMut(NavRequest) -> bool>,
+    /// A navigation inside a frame: return false to stop it.
+    pub on_frame_navigate: Box<dyn FnMut(String) -> bool>,
+    /// The address of the page shown changed (new page, or a same-page history change).
+    pub on_source: Box<dyn FnMut(String)>,
+    pub on_popup: Box<dyn FnMut(PopupRequest)>,
+    /// Called when a navigation finishes, with its id: None on success, else the error status.
+    pub on_nav_done: Box<dyn FnMut(u64, Option<i32>)>,
+    pub on_shortcut: Box<dyn FnMut(&'static str) -> bool>,
+    pub on_fullscreen: Box<dyn FnMut(bool)>,
+    pub on_audio: Box<dyn FnMut(bool)>,
+}
+
+unsafe fn pwstr_string(f: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
+    let mut p = PWSTR::null();
+    if f(&mut p).is_ok() { take_pwstr(p) } else { String::new() }
+}
+
+fn bool_of(f: impl FnOnce(*mut BOOL) -> windows::core::Result<()>) -> bool {
+    let mut b = BOOL::default();
+    f(&mut b).is_ok() && b.as_bool()
+}
+
+/// Locks down a webview's settings. Used for tabs and the toolbar.
+pub fn harden(wv: &WebView, smartscreen: bool, tracking: &str) {
+    let core = wv.webview();
+    unsafe {
+        if let Ok(s) = core.Settings() {
+            let _ = s.SetAreHostObjectsAllowed(false);
+            let _ = s.SetIsStatusBarEnabled(true); // show where links go before you click
+            if let Ok(s4) = s.cast::<ICoreWebView2Settings4>() {
+                let _ = s4.SetIsPasswordAutosaveEnabled(false);
+            }
+            if let Ok(s8) = s.cast::<ICoreWebView2Settings8>() {
+                let _ = s8.SetIsReputationCheckingRequired(smartscreen);
+            }
+        }
+    }
+    set_tracking_prevention(wv, tracking);
+}
+
+pub fn set_smartscreen(wv: &WebView, on: bool) {
+    unsafe {
+        if let Ok(s8) = wv.webview().Settings().and_then(|s| s.cast::<ICoreWebView2Settings8>()) {
+            let _ = s8.SetIsReputationCheckingRequired(on);
+        }
+    }
+}
+
+pub fn set_tracking_prevention(wv: &WebView, level: &str) {
+    let level = match level {
+        "off" => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+        "basic" => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC,
+        "balanced" => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
+        _ => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+    };
+    unsafe {
+        if let Ok(p3) = wv
+            .webview()
+            .cast::<ICoreWebView2_13>()
+            .and_then(|w| w.Profile())
+            .and_then(|p| p.cast::<ICoreWebView2Profile3>())
+        {
+            let _ = p3.SetPreferredTrackingPreventionLevel(level);
+        }
+    }
+}
+
+/// The toolbar may only ever show Feather's own UI page.
+pub fn lock_ui_navigation(wv: &WebView) {
+    let core = wv.webview();
+    let mut token = 0i64;
+    unsafe {
+        let _ = core.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let url = pwstr_string(|p| args.Uri(p));
+                    if !url.starts_with(crate::nav::UI) {
+                        args.SetCancel(true)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
+pub fn attach_tab_hooks(wv: &WebView, hooks: TabHooks) {
+    let core = wv.webview();
+    let controller = wv.controller();
+    let TabHooks {
+        mut on_navigate,
+        mut on_frame_navigate,
+        mut on_source,
+        mut on_popup,
+        mut on_nav_done,
+        mut on_shortcut,
+        mut on_fullscreen,
+        mut on_audio,
+    } = hooks;
+    let mut token = 0i64;
+    unsafe {
+        // Every top-level navigation goes through Feather's policy (see nav::decide).
+        let _ = core.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let url = pwstr_string(|p| args.Uri(p));
+                let history_nav = args
+                    .cast::<ICoreWebView2NavigationStartingEventArgs3>()
+                    .map(|a3| {
+                        let mut kind = COREWEBVIEW2_NAVIGATION_KIND::default();
+                        let _ = a3.NavigationKind(&mut kind);
+                        kind == COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD || kind == COREWEBVIEW2_NAVIGATION_KIND_RELOAD
+                    })
+                    .unwrap_or(false);
+                let mut nav_id = 0u64;
+                let _ = args.NavigationId(&mut nav_id);
+                let redirected = bool_of(|b| args.IsRedirected(b));
+                let user_initiated = bool_of(|b| args.IsUserInitiated(b));
+                if !on_navigate(NavRequest { url, nav_id, history_nav, redirected, user_initiated }) {
+                    args.SetCancel(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        // Frames (iframes) have their own, stricter rule (see nav::frame_allowed).
+        let _ = core.add_FrameNavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let url = pwstr_string(|p| args.Uri(p));
+                if !on_frame_navigate(url) {
+                    args.SetCancel(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        // The engine never starts other apps by itself: mailto:/tel: links the user clicked are
+        // handed over by Feather after asking, everything else stays blocked.
+        if let Ok(w18) = core.cast::<ICoreWebView2_18>() {
+            let _ = w18.add_LaunchingExternalUriScheme(
+                &LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
+                    if let Some(args) = args {
+                        args.SetCancel(true)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+
+        let _ = core.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(w) = sender {
+                    on_source(pwstr_string(|p| w.Source(p)));
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        // Pop-ups and links that open a new window become tabs, without a link back to the
+        // opener page (stops "reverse tabnabbing"). wry has already marked the request handled.
+        let _ = core.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                args.SetHandled(true)?;
+                let url = pwstr_string(|p| args.Uri(p));
+                let user_initiated = bool_of(|b| args.IsUserInitiated(b));
+                let down = |vk: VIRTUAL_KEY| GetKeyState(vk.0 as i32) < 0;
+                let background = down(VK_CONTROL) || down(VK_MBUTTON);
+                on_popup(PopupRequest { url, user_initiated, background });
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        let _ = core.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut nav_id = 0u64;
+                let _ = args.NavigationId(&mut nav_id);
+                if bool_of(|b| args.IsSuccess(b)) {
+                    on_nav_done(nav_id, None);
+                } else {
+                    let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                    let _ = args.WebErrorStatus(&mut status);
+                    on_nav_done(nav_id, Some(status.0));
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        let _ = core.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(w) = sender {
+                    on_fullscreen(bool_of(|b| w.ContainsFullScreenElement(b)));
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        if let Ok(w8) = core.cast::<ICoreWebView2_8>() {
+            let _ = w8.add_IsDocumentPlayingAudioChanged(
+                &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |sender, _| {
+                    if let Some(w) = sender.and_then(|s| s.cast::<ICoreWebView2_8>().ok()) {
+                        on_audio(bool_of(|b| w.IsDocumentPlayingAudio(b)));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+
+        // Browser shortcuts work even while a web page has keyboard focus.
+        let _ = controller.add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                args.KeyEventKind(&mut kind)?;
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
+                    return Ok(());
+                }
+                let mut vk = 0u32;
+                args.VirtualKey(&mut vk)?;
+                let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                let _ = args.PhysicalKeyStatus(&mut status);
+                let repeat = status.WasKeyDown.as_bool();
+                if let Some(cmd) = shortcut_for(vk) {
+                    let repeat_ok = matches!(cmd, "next_tab" | "prev_tab");
+                    if (!repeat || repeat_ok) && on_shortcut(cmd) {
+                        args.SetHandled(true)?;
+                    } else if repeat {
+                        args.SetHandled(true)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
+/// Maps a key press (with the modifier keys currently held) to a browser command.
+/// Keys the engine already handles itself (reload, back/forward, find, print, zoom,
+/// DevTools) are left alone.
+pub fn shortcut_for(vk: u32) -> Option<&'static str> {
+    let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+    let ctrl = down(VK_CONTROL);
+    let shift = down(VK_SHIFT);
+    let alt = down(VK_MENU);
+    #[cfg(debug_assertions)]
+    eprintln!("[key] vk={vk:#x} ctrl={ctrl} shift={shift} alt={alt}");
+    let key = VIRTUAL_KEY(vk as u16);
+    let letter = |c: u8| vk == c as u32;
+    Some(match () {
+        _ if ctrl && !alt && shift && letter(b'T') => "reopen_tab",
+        _ if ctrl && !alt && shift && letter(b'N') => "new_incognito",
+        _ if ctrl && !alt && shift && letter(b'B') => "toggle_bookmarks_bar",
+        _ if ctrl && !alt && shift && letter(b'O') => "bookmarks",
+        _ if ctrl && !alt && shift && letter(b'W') => "quit",
+        _ if ctrl && !alt && shift && key == VK_DELETE => "clear_data",
+        _ if ctrl && !alt && shift && key == VK_TAB => "prev_tab",
+        _ if ctrl && !alt && !shift && key == VK_TAB => "next_tab",
+        _ if ctrl && !alt && key == VK_NEXT => "next_tab",
+        _ if ctrl && !alt && key == VK_PRIOR => "prev_tab",
+        _ if ctrl && !alt && !shift && (letter(b'T') || letter(b'N')) => "new_tab",
+        _ if ctrl && !alt && !shift && (letter(b'W') || key == VK_F4) => "close_tab",
+        _ if ctrl && !alt && !shift && letter(b'L') => "focus_address",
+        _ if alt && !ctrl && letter(b'D') => "focus_address",
+        _ if !ctrl && !alt && !shift && key == VK_F6 => "focus_address",
+        _ if ctrl && !alt && !shift && letter(b'D') => "bookmark",
+        _ if ctrl && !alt && !shift && letter(b'H') => "history",
+        _ if ctrl && !alt && !shift && letter(b'J') => "downloads",
+        _ if alt && !ctrl && key == VK_HOME => "home",
+        _ if !ctrl && !alt && !shift && key == VK_F11 => "fullscreen",
+        _ if ctrl && !alt && !shift && (b'1'..=b'9').any(letter) => match vk as u8 {
+            b'1' => "tab_1",
+            b'2' => "tab_2",
+            b'3' => "tab_3",
+            b'4' => "tab_4",
+            b'5' => "tab_5",
+            b'6' => "tab_6",
+            b'7' => "tab_7",
+            b'8' => "tab_8",
+            _ => "tab_last",
+        },
+        _ => return None,
+    })
+}
+
+pub fn zoom_factor(wv: &WebView) -> f64 {
+    let mut z = 1.0;
+    unsafe {
+        let _ = wv.controller().ZoomFactor(&mut z);
+    }
+    z
+}
+
+pub fn set_zoom(wv: &WebView, z: f64) {
+    unsafe {
+        let _ = wv.controller().SetZoomFactor(z.clamp(0.25, 5.0));
+    }
+}
+
+pub fn set_muted(wv: &WebView, muted: bool) {
+    unsafe {
+        if let Ok(w8) = wv.webview().cast::<ICoreWebView2_8>() {
+            let _ = w8.SetIsMuted(muted);
+        }
+    }
+}
+
+pub fn is_playing_audio(wv: &WebView) -> bool {
+    unsafe {
+        wv.webview()
+            .cast::<ICoreWebView2_8>()
+            .map(|w| bool_of(|b| w.IsDocumentPlayingAudio(b)))
+            .unwrap_or(false)
+    }
+}
+
+/// Opens the engine's find-in-page bar.
+/// Opens the engine's find bar (used when Find comes from the toolbar or menu; Ctrl+F inside a
+/// page opens it by itself). `owner` is the main window, so the bar can be given the keyboard.
+pub fn find(wv: &WebView, owner: isize) -> bool {
+    unsafe {
+        let Ok(find) = wv.webview().cast::<ICoreWebView2_28>().and_then(|w| w.Find()) else { return false };
+        let Ok(opts) = wv.environment().cast::<ICoreWebView2Environment15>().and_then(|e| e.CreateFindOptions()) else {
+            return false;
+        };
+        let _ = opts.SetFindTerm(&HSTRING::from(""));
+        let _ = opts.SetSuppressDefaultFindDialog(false);
+        let _ = opts.SetShouldHighlightAllMatches(true);
+        let done = FindStartCompletedHandler::create(Box::new(move |_| {
+            focus_find_bar(owner);
+            Ok(())
+        }));
+        find.Start(&opts, &done).is_ok()
+    }
+}
+
+/// The find bar is a pop-up window the engine places over our main window. When Find is started
+/// from code it does not take the keyboard by itself, so bring it forward.
+fn focus_find_bar(owner: isize) {
+    unsafe extern "system" fn each(h: HWND, data: LPARAM) -> BOOL {
+        unsafe {
+            let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| o.0 as isize == data.0);
+            if owned && IsWindowVisible(h).as_bool() {
+                let mut buf = [0u16; 32];
+                let n = GetClassNameW(h, &mut buf).max(0) as usize;
+                if String::from_utf16_lossy(&buf[..n]) == "Chrome_WidgetWin_1" {
+                    let _ = SetForegroundWindow(h);
+                    return BOOL(0);
+                }
+            }
+            BOOL(1)
+        }
+    }
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(owner));
+    }
+}
+
+/// Puts a hidden tab to sleep: its scripts and timers stop and its memory can be paged out.
+/// The engine wakes it automatically when it becomes visible again.
+pub fn try_suspend(wv: &WebView) {
+    unsafe {
+        if let Ok(w3) = wv.webview().cast::<ICoreWebView2_3>() {
+            let _ = w3.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+        }
+    }
+}
+
+pub fn stop(wv: &WebView) {
+    unsafe {
+        let _ = wv.webview().Stop();
+    }
+}
+
+pub fn resume(wv: &WebView) {
+    unsafe {
+        if let Ok(w3) = wv.webview().cast::<ICoreWebView2_3>() {
+            let _ = w3.Resume();
+        }
+    }
+}
+
+/// Clears cookies, cache, site storage and form data for the normal (non-incognito) profile.
+pub fn clear_browsing_data(wv: &WebView) {
+    unsafe {
+        if let Ok(p2) = wv
+            .webview()
+            .cast::<ICoreWebView2_13>()
+            .and_then(|w| w.Profile())
+            .and_then(|p| p.cast::<ICoreWebView2Profile2>())
+        {
+            let _ = p2.ClearBrowsingDataAll(&ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))));
+        }
+    }
+}
+
+/// Process ids of every engine process (browser, GPU, renderers, utilities).
+pub fn engine_pids(wv: &WebView) -> Vec<u32> {
+    let mut pids = Vec::new();
+    unsafe {
+        if let Ok(list) = wv.environment().cast::<ICoreWebView2Environment8>().and_then(|e| e.GetProcessInfos()) {
+            let mut n = 0u32;
+            let _ = list.Count(&mut n);
+            for i in 0..n {
+                if let Ok(info) = list.GetValueAtIndex(i) {
+                    let mut pid = 0i32;
+                    if info.ProcessId(&mut pid).is_ok() && pid > 0 {
+                        pids.push(pid as u32);
+                    }
+                }
+            }
+        }
+    }
+    pids
+}
+
+/// Total RAM (working set) used by Feather and its engine processes, in bytes.
+pub fn memory_bytes(pids: &[u32]) -> u64 {
+    let mut total = 0u64;
+    unsafe {
+        total += working_set(GetCurrentProcess());
+        for &pid in pids {
+            if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, false, pid) {
+                total += working_set(h);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+    total
+}
+
+/// Private working set: RAM used only by this process (what Task Manager's "Memory" column
+/// shows). Shared Windows/engine DLL pages are not counted again for every process.
+unsafe fn working_set(h: windows::Win32::Foundation::HANDLE) -> u64 {
+    let mut c = PROCESS_MEMORY_COUNTERS_EX2::default();
+    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+    let ok = unsafe { K32GetProcessMemoryInfo(h, &mut c as *mut _ as *mut PROCESS_MEMORY_COUNTERS, size) }.as_bool();
+    if ok { c.PrivateWorkingSetSize as u64 } else { 0 }
+}
+
+/// Moves the memory of Feather and its engine processes out of RAM. Windows keeps those pages
+/// in its compressed memory store and brings them back instantly when they are touched.
+pub fn compress_memory(pids: &[u32]) {
+    unsafe {
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+        for &pid in pids {
+            if let Ok(h) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                let _ = K32EmptyWorkingSet(h);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+}
+
+/// Shows or hides a web view, but only when that changes something. Showing a view that is
+/// already shown still goes through ShowWindow and the engine, once per keystroke while the
+/// address suggestions are open, which can pull the keyboard focus out of the address bar.
+pub fn set_shown(wv: &WebView, visible: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    if unsafe { IsWindowVisible(wv.hwnd()) }.as_bool() != visible {
+        let _ = wv.set_visible(visible);
+    }
+}
+
+/// Keeps the toolbar above the page while the address suggestions are open.
+pub fn raise(wv: &WebView) {
+    unsafe {
+        let _ = SetWindowPos(wv.hwnd(), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// True when the keyboard focus is on the main window itself rather than inside one of its web
+/// views. Windows leaves it there after Alt+Tab or a taskbar click; a click on a page moves it in.
+pub fn focus_on_frame(owner: isize) -> bool {
+    let f = unsafe { GetFocus() };
+    f.0.is_null() || f.0 as isize == owner
+}
+
+/// Pressing Alt (or F10) on its own puts a window into Windows' menu mode. Feather has no menu bar,
+/// so nothing would show, and every key typed afterwards would be swallowed until Esc or a click.
+/// The main window ignores that; Alt+Space still opens the window menu.
+pub fn ignore_lone_alt(hwnd: isize) {
+    use windows::Win32::Foundation::{LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_SYSCOMMAND};
+    unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+        if msg == WM_SYSCOMMAND && (wp.0 & 0xFFF0) == SC_KEYMENU as usize && lp.0 == 0 {
+            return LRESULT(0);
+        }
+        unsafe { DefSubclassProc(h, msg, wp, lp) }
+    }
+    unsafe {
+        let _ = SetWindowSubclass(HWND(hwnd as _), Some(proc), 0xFEA7, 0);
+    }
+}
+
+/// Asks Windows 11 for rounded window corners on Feather's frameless window (older Windows
+/// ignores it).
+pub fn round_corners(hwnd: isize) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+    let pref = DWMWCP_ROUND;
+    unsafe {
+        let _ = DwmSetWindowAttribute(HWND(hwnd as _), DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as _, size_of_val(&pref) as u32);
+    }
+}
+
+/// Lets the toolbar mark parts of itself as the window's title bar with the CSS `app-region: drag`:
+/// dragging them moves the window, double-clicking maximizes it and right-clicking opens the window
+/// menu, all handled by Windows. Only used for Feather's own toolbar, never for web pages.
+pub fn enable_drag_regions(wv: &WebView) {
+    unsafe {
+        if let Ok(s9) = wv.webview().Settings().and_then(|s| s.cast::<ICoreWebView2Settings9>()) {
+            let _ = s9.SetIsNonClientRegionSupportEnabled(true);
+        }
+    }
+}
+
+/// True while a mouse button is held down, i.e. the window is being activated by a click.
+pub fn mouse_button_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+    };
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+        .iter()
+        .any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
+}
+
+pub fn confirm(owner: isize, title: &str, text: &str) -> bool {
+    let t = HSTRING::from(text);
+    let c = HSTRING::from(title);
+    unsafe { MessageBoxW(Some(HWND(owner as _)), &t, &c, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES }
+}
+
+/// Hands a mailto:/tel: link to the default app (after the user agreed). Only those two
+/// schemes, and escaped first, so the link can't add arguments to the app's command line.
+pub fn open_external(url: &str) {
+    let scheme = crate::nav::scheme_of(url);
+    if scheme != "mailto" && scheme != "tel" {
+        return;
+    }
+    let u = HSTRING::from(crate::nav::escape_external(url));
+    let verb = HSTRING::from("open");
+    unsafe {
+        ShellExecuteW(None, &verb, &u, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+/// Opens the file's folder with the file selected, through the Windows shell itself: no program
+/// is started by name (so a downloaded "explorer.exe" can never run), and the file is never opened.
+pub fn show_in_folder(path: &std::path::Path) {
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+    let p = HSTRING::from(path.as_os_str());
+    unsafe {
+        let pidl = ILCreateFromPathW(&p);
+        if pidl.is_null() {
+            return;
+        }
+        let _ = SHOpenFolderAndSelectItems(pidl, None, 0);
+        ILFree(Some(pidl));
+    }
+}

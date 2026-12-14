@@ -1,0 +1,27 @@
+// Windows resources: the app icon (Explorer, taskbar, Alt+Tab) and the file details.
+// Numbers instead of winver.h names, so rc.exe needs no SDK include path.
+
+1 ICON "logo/feather.ico"
+
+1 VERSIONINFO
+FILEVERSION     0,1,0,0
+PRODUCTVERSION  0,1,0,0
+FILEOS          0x40004L
+FILETYPE        0x1L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "FileDescription", "Feather"
+      VALUE "ProductName", "Feather"
+      VALUE "FileVersion", "0.1.0"
+      VALUE "ProductVersion", "0.1.0"
+      VALUE "OriginalFilename", "feather.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
