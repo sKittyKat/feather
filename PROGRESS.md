@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-15 01:08 · 59 completed · 0 in progress · 0 not started
+Updated 2026-12-15 01:34 · 62 completed · 1 in progress · 0 not started
 
 ## To do
 
@@ -113,3 +113,12 @@ Updated 2026-12-15 01:08 · 59 completed · 0 in progress · 0 not started
 | 51 | Pack FeatherSetup.exe with a checksum (make-installer.ps1) | Completed | 2026-12-15 00:49 |
 | 52 | Test install, update, failure, open-with and uninstall, with the UI and silently | Completed | 2026-12-15 00:49 |
 | 53 | Document installing, updating and uninstalling in the README | Completed | 2026-12-15 00:49 |
+
+## Fixes
+
+| # | Task | Status | Completed |
+|---|------|--------|-----------|
+| 60 | Keep background tabs with a live connection (chat, calls, live feeds) awake, so Discord stays connected | Completed | 2026-12-15 01:29 |
+| 61 | Debug builds use their own profile and single-instance name, apart from the installed Feather | Completed | 2026-12-15 01:29 |
+| 62 | Build Feather 0.1.1 with the fix | Completed | 2026-12-15 01:29 |
+| 63 | Publish Feather 0.1.1 on GitHub | In Progress |  |

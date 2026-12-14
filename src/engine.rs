@@ -52,6 +52,27 @@ pub fn on_foreground_change(f: impl Fn() + Send + Sync + 'static) {
 /// Runs in every page and frame at document start; acts only on YouTube (see the file).
 pub const SMOOTH_VIDEO_JS: &str = include_str!("smooth_video.js");
 
+/// Runs in every page's top frame at document start: it notes the page's live connections, so a
+/// background tab holding a chat or call isn't put to sleep (see the file).
+pub fn live_connections_js() -> String {
+    include_str!("live_connections.js").replace("__FEATHER_LIVE__", live_key())
+}
+
+/// The name of the page function Feather asks, random for each run of Feather.
+fn live_key() -> &'static str {
+    use std::hash::BuildHasher;
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| format!("__feather{:016x}", std::collections::hash_map::RandomState::new().hash_one(std::process::id())))
+}
+
+/// Asks a tab whether its page holds a live connection (a WebSocket, a server-sent event stream or
+/// a WebRTC call). Anything but a plain `true` (no script, an error, a page that went away) is no.
+pub fn ask_live(wv: &WebView, answer: impl Fn(bool) + Send + 'static) {
+    let js = format!("(()=>{{try{{return window.{}()===true}}catch(e){{return false}}}})()", live_key());
+    // If the script can't be sent, no answer comes and the memory saver asks again later.
+    let _ = wv.evaluate_script_with_callback(&js, move |r| answer(r.trim() == "true"));
+}
+
 pub struct NavRequest {
     pub url: String,
     pub nav_id: u64,

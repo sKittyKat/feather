@@ -102,9 +102,14 @@ pub fn now() -> u64 {
 
 impl Store {
     pub fn data_dir() -> PathBuf {
+        // Debug builds keep a profile of their own, so testing never touches the Feather you use.
+        #[cfg(debug_assertions)]
+        if let Some(dir) = std::env::var_os("FEATHER_DATA_DIR") {
+            return PathBuf::from(dir);
+        }
         dirs::data_local_dir()
             .unwrap_or_else(std::env::temp_dir)
-            .join("Feather")
+            .join(if cfg!(debug_assertions) { "Feather Dev" } else { "Feather" })
     }
 
     pub fn load() -> Self {

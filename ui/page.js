@@ -207,7 +207,7 @@
             el("button", { class: "btn danger", text: "Clear…", onclick: () => send({ cmd: "clear_data" }) }))),
         el("h2", { text: "Memory saver" }),
         el("div", { class: "card" },
-          toggle("suspend_background", "Put background tabs to sleep", "Tabs you haven't looked at for 20 seconds stop running and use less memory"),
+          toggle("suspend_background", "Put background tabs to sleep", "Tabs you haven't looked at for 20 seconds stop running and use less memory. Tabs playing sound or keeping a live connection, such as chat or a call, stay awake"),
           choice("unload_after_min", "Unload sleeping tabs after", "Frees all of a tab's memory; it reloads when you click it", [[5, "5 minutes"], [10, "10 minutes"], [30, "30 minutes"], [60, "1 hour"], [0, "Never"]], true),
           toggle("compress_on_minimize", "Compress memory when minimized", "Moves Feather's memory into Windows' compressed store while the window is minimized")),
         el("h2", { text: "Data" }),
@@ -245,7 +245,7 @@
         el("div", { class: "card" }, el("ul", { class: "points" },
           ...[
             "All tabs share one engine instead of one browser per window.",
-            "Background tabs go to sleep after 20 seconds and are unloaded after 10 minutes.",
+            "Background tabs go to sleep after 20 seconds and are unloaded after 10 minutes, unless they're playing sound or keeping a live connection, such as chat or a call.",
             "Tabs restored from last time stay unloaded until you click them.",
             "When minimized, Feather moves its memory into Windows' compressed store.",
             "Blocking trackers and ads also cuts the memory pages use.",

@@ -85,6 +85,10 @@ icon tile, and `feather.ico`.
   20 seconds (its scripts and timers stop) and is unloaded completely after 10 minutes (you can
   change this). It reloads when you click it. Tabs playing sound are left alone, so music and
   video never stutter.
+- Tabs that keep a **live connection** stay awake too, so chat and calls don't get disconnected:
+  Discord, Slack, WhatsApp Web, a video call. Before a tab sleeps, Feather asks the page whether it
+  has an open WebSocket, a server-sent event stream or a WebRTC call in progress. (Connections a
+  page opens inside a web worker aren't seen.) They still run at the low memory target.
 - Tabs restored from last time stay unloaded until you click them.
 - When Feather is minimized, it moves its memory into Windows' compressed memory (not while
   something is playing).
@@ -241,6 +245,10 @@ $env:CARGO_TARGET_DIR = "C:\build\feather"
 ```
 
 Run the tests with `cargo test`.
+
+Debug builds (`cargo build` without `--release`) keep their own profile in
+`%LOCALAPPDATA%\Feather Dev` (or the folder in the `FEATHER_DATA_DIR` environment variable) and
+never take links meant for an installed Feather, so you can test next to the Feather you use.
 
 ## Project layout
 

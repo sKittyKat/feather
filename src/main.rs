@@ -42,6 +42,10 @@ const TAB_STRIP: f64 = 34.0;
 const NOTICE_W: f64 = 540.0;
 const NOTICE_H: f64 = 46.0;
 const SLEEP_AFTER: Duration = Duration::from_secs(20);
+/// A background tab with a live connection is asked again this often; it sleeps once it has none.
+const LIVE_RECHECK: Duration = Duration::from_secs(15);
+/// A tab that hasn't answered within this time is asked again.
+const LIVE_ANSWER_WAIT: Duration = Duration::from_secs(10);
 const ZOOM_STEPS: &[f64] = &[0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
 
 #[derive(Debug)]
@@ -69,6 +73,8 @@ enum Ev {
     Cmd(String),
     PageFullscreen(TabId, bool),
     Audio(TabId, bool),
+    /// A background tab's answer: does its page hold a live connection?
+    Live(TabId, bool),
     /// Some window came to the front: refresh the window buttons' active look.
     Foreground,
     /// Links handed over by another copy of Feather (see instance.rs).
@@ -123,6 +129,10 @@ struct Tab {
     suspended: bool,
     /// Running at the engine's low memory target (hidden and silent).
     low_mem: bool,
+    /// Feather asked the page whether it holds a live connection, and is waiting for the answer.
+    live_asked: Option<Instant>,
+    /// When the page last said it holds a live connection (chat, a call, a live feed).
+    live_seen: Option<Instant>,
 }
 
 impl Tab {
@@ -140,6 +150,8 @@ impl Tab {
             hidden_since: Some(Instant::now()),
             suspended: false,
             low_mem: false,
+            live_asked: None,
+            live_seen: None,
         }
     }
 
@@ -387,6 +399,7 @@ impl App {
             .with_focused(visible)
             .with_url(&url)
             .with_initialization_script_for_main_only(engine::SMOOTH_VIDEO_JS, false)
+            .with_initialization_script_for_main_only(engine::live_connections_js(), true)
             .with_custom_protocol("feather".into(), {
                 let s = store.clone();
                 move |_, req| pages::serve_internal(req, &s)
@@ -1147,6 +1160,29 @@ impl App {
                     self.push_state();
                 }
             }
+            Ev::Live(id, live) => {
+                let Some(i) = self.index_of(id) else { return };
+                let settings = self.store.lock().unwrap().settings.clone();
+                let active = i == self.active;
+                let t = &mut self.tabs[i];
+                t.live_asked = None;
+                #[cfg(debug_assertions)]
+                eprintln!("[live] tab {id}: {}", if live { "has a live connection, stays awake" } else { "no live connection" });
+                if live {
+                    t.live_seen = Some(Instant::now());
+                    return;
+                }
+                t.live_seen = None;
+                // Things may have changed while the page answered.
+                let playing = t.audio || t.webview.as_ref().is_some_and(engine::is_playing_audio);
+                if active || playing {
+                    return;
+                }
+                if let Some(r) = rest_due(t, &settings) {
+                    rest(t, r);
+                    self.push_state();
+                }
+            }
         }
     }
 
@@ -1341,6 +1377,8 @@ impl App {
     }
 
     // ---------- memory saver ----------
+    // A background tab goes to sleep after SLEEP_AFTER and is unloaded after the time set in
+    // Settings, unless it is playing sound or holds a live connection (see live_connections.js).
 
     fn tick(&mut self) {
         self.next_tick = Instant::now() + TICK;
@@ -1351,7 +1389,7 @@ impl App {
             if i == self.active {
                 continue;
             }
-            let (Some(hidden), Some(wv)) = (t.hidden_since, t.webview.as_ref()) else { continue };
+            let Some(wv) = t.webview.as_ref() else { continue };
             // Never put a tab that is playing sound to sleep.
             if t.audio || engine::is_playing_audio(wv) {
                 continue;
@@ -1360,19 +1398,26 @@ impl App {
                 let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
                 t.low_mem = true;
             }
-            let idle = hidden.elapsed();
-            if settings.unload_after_min > 0 && idle > Duration::from_secs(settings.unload_after_min as u64 * 60) {
-                #[cfg(debug_assertions)]
-                eprintln!("[tick] unloading tab {}", t.id);
-                t.webview = None; // fully unloaded; reloads when you click the tab
-                t.suspended = false;
-                changed = true;
-            } else if settings.suspend_background && !t.suspended && idle > SLEEP_AFTER {
-                #[cfg(debug_assertions)]
-                eprintln!("[tick] suspending tab {}", t.id);
-                engine::try_suspend(wv);
-                t.suspended = true;
-                changed = true;
+            match rest_due(t, &settings) {
+                None => {}
+                // Already asleep, so nothing live can be cut off.
+                Some(Rest::Unload) if t.suspended => {
+                    rest(t, Rest::Unload);
+                    changed = true;
+                }
+                // Ask the page first: a tab holding a live connection (chat, a call, a live feed)
+                // stays awake, or its server would drop it. The answer arrives as Ev::Live.
+                Some(_) => {
+                    let live_lately = t.live_seen.is_some_and(|at| at.elapsed() < LIVE_RECHECK);
+                    let waiting = t.live_asked.is_some_and(|at| at.elapsed() < LIVE_ANSWER_WAIT);
+                    if !live_lately && !waiting {
+                        t.live_asked = Some(Instant::now());
+                        let (p, id) = (self.proxy.clone(), t.id);
+                        engine::ask_live(wv, move |live| {
+                            let _ = p.send_event(Ev::Live(id, live));
+                        });
+                    }
+                }
             }
         }
 
@@ -1477,6 +1522,47 @@ impl App {
 fn logical_size(window: &Window) -> (f64, f64) {
     let s = window.inner_size().to_logical::<f64>(window.scale_factor());
     (s.width, s.height)
+}
+
+/// What the memory saver does with a background tab.
+enum Rest {
+    /// Its scripts and timers stop; it wakes when you look at it.
+    Sleep,
+    /// It is closed completely; it reloads when you click it.
+    Unload,
+}
+
+/// What the memory saver should do with a background tab now, if anything.
+fn rest_due(t: &Tab, s: &store::Settings) -> Option<Rest> {
+    let idle = t.hidden_since?.elapsed();
+    if t.webview.is_none() {
+        None
+    } else if s.unload_after_min > 0 && idle > Duration::from_secs(s.unload_after_min as u64 * 60) {
+        Some(Rest::Unload)
+    } else if s.suspend_background && !t.suspended && idle > SLEEP_AFTER {
+        Some(Rest::Sleep)
+    } else {
+        None
+    }
+}
+
+fn rest(t: &mut Tab, r: Rest) {
+    match r {
+        Rest::Unload => {
+            #[cfg(debug_assertions)]
+            eprintln!("[tick] unloading tab {}", t.id);
+            t.webview = None; // fully unloaded; reloads when you click the tab
+            t.suspended = false;
+        }
+        Rest::Sleep => {
+            #[cfg(debug_assertions)]
+            eprintln!("[tick] suspending tab {}", t.id);
+            if let Some(wv) = &t.webview {
+                engine::try_suspend(wv);
+            }
+            t.suspended = true;
+        }
+    }
 }
 
 fn main() {

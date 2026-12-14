@@ -14,8 +14,15 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
+// Debug builds use names of their own, so a test copy never takes links meant for the Feather you use.
+#[cfg(not(debug_assertions))]
 const MUTEX: PCWSTR = w!("Local\\Feather.Instance");
+#[cfg(not(debug_assertions))]
 const CLASS: PCWSTR = w!("Feather.Instance");
+#[cfg(debug_assertions)]
+const MUTEX: PCWSTR = w!("Local\\Feather.Dev.Instance");
+#[cfg(debug_assertions)]
+const CLASS: PCWSTR = w!("Feather.Dev.Instance");
 /// Marks Feather's own messages ("FTHR"), so other WM_COPYDATA traffic is ignored.
 const MAGIC: usize = 0x4654_4852;
 /// Limits on what a message may carry: it comes from another program.
