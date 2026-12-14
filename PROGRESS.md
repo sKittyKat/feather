@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-15 01:34 · 62 completed · 1 in progress · 0 not started
+Updated 2026-12-15 01:35 · 63 completed · 0 in progress · 0 not started
 
 ## To do
 
@@ -121,4 +121,4 @@ Updated 2026-12-15 01:34 · 62 completed · 1 in progress · 0 not started
 | 60 | Keep background tabs with a live connection (chat, calls, live feeds) awake, so Discord stays connected | Completed | 2026-12-15 01:29 |
 | 61 | Debug builds use their own profile and single-instance name, apart from the installed Feather | Completed | 2026-12-15 01:29 |
 | 62 | Build Feather 0.1.1 with the fix | Completed | 2026-12-15 01:29 |
-| 63 | Publish Feather 0.1.1 on GitHub | In Progress |  |
+| 63 | Publish Feather 0.1.1 on GitHub | Completed | 2026-12-15 01:35 |
