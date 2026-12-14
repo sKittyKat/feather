@@ -260,3 +260,10 @@ Run the tests with `cargo test`.
 | `setup/ui.html` | Setup's screens (install, progress, done, uninstall, error), light and dark |
 | `make-installer.ps1` | Builds `FeatherSetup.exe` |
 | `build.rs`, `feather.rc`, `setup/setup.rc` | Embed the icon, file details (and Setup's manifest) into each program |
+
+## License
+
+Feather is open source under the [MIT License](LICENSE): you may use, copy, change and share it,
+including in your own projects, as long as the copyright notice and license text come along. It
+comes with no warranty. The WebView2 engine it runs on is Microsoft's and comes with Windows; it
+isn't part of Feather.
