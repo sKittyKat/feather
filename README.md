@@ -226,7 +226,9 @@ disk cleanup removes it like any other temporary file.
    ```
 
    It builds both programs and packs `feather.exe` into `FeatherSetup.exe` in this folder,
-   with a checksum Setup verifies before it installs.
+   with a checksum Setup verifies before it installs. It also keeps your user name and folder
+   names out of the programs (Rust records source paths for internal error messages), so the
+   files are safe to share.
 
 The app icon is embedded by `build.rs` with `rc.exe` from the Windows SDK (installed with the
 Build Tools). Without it, Feather still builds, just without the icon.

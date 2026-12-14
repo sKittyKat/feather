@@ -4,6 +4,15 @@
 
 Set-Location $PSScriptRoot
 
+# Programs record the source file paths of their libraries (for internal error messages).
+# Rewrite them, so the files you share don't contain your user name or folder names.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+    "--remap-path-prefix=$HOME=~",
+    "--remap-path-prefix=$cargoHome=cargo",
+    "--remap-path-prefix=$PSScriptRoot=feather"
+) -join [char]0x1f
+
 # cargo prints its progress on stderr, so only its exit code tells whether the build worked.
 cargo build --release
 if ($LASTEXITCODE -ne 0) { Write-Error 'cargo build failed'; exit 1 }
