@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-15 12:19 · 71 completed · 0 in progress · 1 not started
+Updated 2026-12-15 12:21 · 72 completed · 0 in progress · 0 not started
 
 ## To do
 
@@ -62,7 +62,7 @@ Updated 2026-12-15 12:19 · 71 completed · 0 in progress · 1 not started
 | 57 | Add the MIT license | Completed | 2026-12-15 00:59 |
 | 58 | Put the MIT license in the programs (About page, file details) and in the release | Completed | 2026-12-15 01:04 |
 | 59 | Remove Claude from the GitHub contributors (strip Co-Authored-By lines) | Completed | 2026-12-15 01:08 |
-| 72 | Release Feather 0.1.2 (several windows, tab dragging, background music and chat fixes) | Not Started |  |
+| 72 | Release Feather 0.1.2 (several windows, tab dragging, background music and chat fixes) | Completed | 2026-12-15 12:21 |
 
 ## Security
 
