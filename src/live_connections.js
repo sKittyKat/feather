@@ -1,9 +1,11 @@
-// Keeps chat, calls and live feeds connected while their tab is in the background.
-// Feather puts a background tab to sleep after 20 seconds, which freezes its scripts. A chat site
-// such as Discord can then no longer answer its server's heartbeat, and the server drops it. So
-// before a tab sleeps, Feather asks this script whether the page holds a live connection: an open
-// WebSocket or server-sent event stream, or a WebRTC call. If it does, the tab stays awake (at the
-// engine's low memory target). Nothing is sent anywhere, and the connections work as before.
+// Keeps chat, calls, live feeds and music going while their tab is in the background.
+// Feather puts a background tab to sleep after a while, which freezes its scripts. A chat site
+// such as Discord can then no longer answer its server's heartbeat, and the server drops it; a
+// YouTube playlist would stop at the end of the song. So before a tab sleeps, Feather asks this
+// script whether the page is busy: it holds a live connection (an open WebSocket or server-sent
+// event stream, or a WebRTC call), or it is playing sound or video that isn't muted, even in a
+// silent moment (between two videos, an ad starting, buffering). If so, the tab stays awake.
+// Nothing is sent anywhere, and the connections and players work as before.
 // Runs in the top frame only; connections opened inside a web worker aren't seen.
 (() => {
   const held = new Set(); // [connection, isOpen]
@@ -44,6 +46,14 @@
   const inCall = (pc) => pc.connectionState === "connecting" || pc.connectionState === "connected";
   watch("RTCPeerConnection", inCall);
   watch("webkitRTCPeerConnection", inCall);
+  // Media playing, or loading its next part, with its sound on. Muted videos don't count: sites play
+  // those as moving backgrounds.
+  const playing = () => {
+    for (const m of document.querySelectorAll("video, audio")) {
+      if (!m.paused && !m.ended && !m.muted && m.volume > 0) return true;
+    }
+    return false;
+  };
   // Feather's question. Its name is random for each run of Feather; it can't be removed or replaced.
-  Object.defineProperty(window, "__FEATHER_LIVE__", { value: () => { prune(); return held.size > 0; } });
+  Object.defineProperty(window, "__FEATHER_LIVE__", { value: () => { prune(); return held.size > 0 || playing(); } });
 })();

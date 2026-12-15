@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-15 01:35 · 63 completed · 0 in progress · 0 not started
+Updated 2026-12-15 12:19 · 71 completed · 0 in progress · 1 not started
 
 ## To do
 
@@ -62,6 +62,7 @@ Updated 2026-12-15 01:35 · 63 completed · 0 in progress · 0 not started
 | 57 | Add the MIT license | Completed | 2026-12-15 00:59 |
 | 58 | Put the MIT license in the programs (About page, file details) and in the release | Completed | 2026-12-15 01:04 |
 | 59 | Remove Claude from the GitHub contributors (strip Co-Authored-By lines) | Completed | 2026-12-15 01:08 |
+| 72 | Release Feather 0.1.2 (several windows, tab dragging, background music and chat fixes) | Not Started |  |
 
 ## Security
 
@@ -122,3 +123,16 @@ Updated 2026-12-15 01:35 · 63 completed · 0 in progress · 0 not started
 | 61 | Debug builds use their own profile and single-instance name, apart from the installed Feather | Completed | 2026-12-15 01:29 |
 | 62 | Build Feather 0.1.1 with the fix | Completed | 2026-12-15 01:29 |
 | 63 | Publish Feather 0.1.1 on GitHub | Completed | 2026-12-15 01:35 |
+| 68 | Keep live tabs' timers on time in the background (no 1-minute throttling) | Completed | 2026-12-15 12:19 |
+| 69 | Optimization pass over windows, tabs and memory saver, keeping live connections | Completed | 2026-12-15 12:19 |
+| 71 | Keep YouTube and music playing in background tabs: no sleep in the gap between videos, ads or buffering | Completed | 2026-12-15 12:19 |
+
+## Windows
+
+| # | Task | Status | Completed |
+|---|------|--------|-----------|
+| 64 | Several windows: each has its own toolbar and tabs, Ctrl+N opens one | Completed | 2026-12-15 12:19 |
+| 65 | Drag tabs: reorder in the strip, pull one out into a new window, drop it on another window | Completed | 2026-12-15 12:19 |
+| 66 | Tab right-click menu: move to new window, mute, close others; Merge all windows | Completed | 2026-12-15 12:19 |
+| 67 | Save and restore every window's tabs | Completed | 2026-12-15 12:19 |
+| 70 | Test tab dragging, live connections across windows, and memory | Completed | 2026-12-15 12:19 |

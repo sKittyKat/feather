@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <!-- Runs as you, never asks for admin rights: Feather installs for the current user only. -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="Feather.Setup" version="0.1.1.0"/>
+  <assemblyIdentity type="win32" name="Feather.Setup" version="0.1.2.0"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

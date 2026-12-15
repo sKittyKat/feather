@@ -44,7 +44,13 @@ You can also skip Setup and run `feather.exe` directly from any folder of its ow
 ## Features
 
 - Tabs: new, close, reopen closed tab, switch with the keyboard, middle-click to close,
-  audio indicator with mute button
+  audio indicator with mute button, right-click menu (move to new window, mute, close others)
+- Drag tabs: drag one along the tab bar to reorder it, pull it out of the bar to open it in a
+  window of its own, or drop it on another window's toolbar to move it there. Esc while
+  dragging puts it back. The page keeps running as it moves (nothing reloads), so a call, a chat
+  or a video carries on.
+- Several windows (Ctrl+N), each with its own tabs; **Merge all windows** in the menu brings
+  them back together
 - Address bar: type a web address or a search; suggestions from history and bookmarks
 - Search engine of your choice: DuckDuckGo (default), Google, Bing, Brave or Startpage
 - New tab page with your most visited sites
@@ -52,7 +58,7 @@ You can also skip Setup and run `feather.exe` directly from any folder of its ow
 - History page with search, per-day groups and delete
 - Downloads saved to your Downloads folder, with a downloads page
 - Incognito tabs: nothing is written to disk
-- Restores your tabs from last time
+- Restores your tabs from last time, in all your windows
 - One Feather at a time: a link or file opened from another app opens as a new tab in the
   Feather that's already running, and brings it to the front
 - Zoom, find in page, print, full screen, DevTools
@@ -83,15 +89,21 @@ icon tile, and `feather.ico`.
 - All tabs share **one** engine instead of a separate browser per window.
 - A tab you leave drops to the engine's low memory target at once, is put to sleep after
   20 seconds (its scripts and timers stop) and is unloaded completely after 10 minutes (you can
-  change this). It reloads when you click it. Tabs playing sound are left alone, so music and
-  video never stutter.
+  change this). It reloads when you click it. Tabs playing sound are left alone and keep their
+  full memory, so music and video never stutter, and a YouTube playlist goes on to the next
+  video: a tab counts as playing for a minute after its sound stops, and Feather asks the page
+  whether a video or song is still playing (between two videos, during an ad or buffering).
 - Tabs that keep a **live connection** stay awake too, so chat and calls don't get disconnected:
   Discord, Slack, WhatsApp Web, a video call. Before a tab sleeps, Feather asks the page whether it
   has an open WebSocket, a server-sent event stream or a WebRTC call in progress. (Connections a
   page opens inside a web worker aren't seen.) They still run at the low memory target.
+- Those background tabs keep their timers on time: Chromium's "intensive" throttling, which
+  lets a hidden page's timers run only once a minute, is off. Measured in Feather 0.1.1, it
+  stretched a page's 10-second heartbeat to 60 seconds after about a minute in the background,
+  long enough for a chat server to drop the connection. Idle tabs are frozen outright instead.
 - Tabs restored from last time stay unloaded until you click them.
-- When Feather is minimized, it moves its memory into Windows' compressed memory (not while
-  something is playing).
+- When all of Feather's windows are minimized, it moves its memory into Windows' compressed
+  memory (not while something is playing).
 - The engine runs with lean switches: no spare pre-started process, no back/forward page cache,
   one process per site, no translation or casting services. (JavaScript keeps its normal memory
   settings on purpose: see *Heavy sites*.)
@@ -169,6 +181,7 @@ Feather leaves that choice to Windows, so it doesn't drain the battery on every 
 | Action | Keys |
 | --- | --- |
 | New tab / incognito tab | Ctrl+T / Ctrl+Shift+N |
+| New window / close window | Ctrl+N / Ctrl+Shift+W |
 | Close tab / reopen closed tab | Ctrl+W / Ctrl+Shift+T |
 | Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab |
 | Go to tab 1–8 / last tab | Ctrl+1…8 / Ctrl+9 |

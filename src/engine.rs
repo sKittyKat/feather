@@ -21,7 +21,13 @@ use wry::{WebView, WebViewExtWindows};
 /// Memory is saved where it costs no smoothness instead: hidden tabs drop to a low memory target,
 /// then sleep, then unload. Privacy: no hyperlink-auditing pings. Edge's out-of-process mini menus
 /// stay off as in wry's defaults. SmartScreen is deliberately left ON (wry turns it off).
-pub const ENGINE_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,SpareRendererForSitePerProcess,BackForwardCache,Translate,MediaRouter,OptimizationHints --process-per-site --no-pings";
+/// Background timers: Chromium's intensive throttling (a hidden page's timers run only once a
+/// minute) is off. Measured in WebView2, it set in about a minute after a tab was hidden and
+/// stretched a chat page's 10-second heartbeat to 60 seconds, long enough for a server to drop
+/// the connection. Feather freezes idle background tabs outright, so the only hidden pages still
+/// running are the ones holding a live connection or playing, which need their timers on time.
+/// They keep Chromium's ordinary background limit (about one wake-up a second).
+pub const ENGINE_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,SpareRendererForSitePerProcess,BackForwardCache,Translate,MediaRouter,OptimizationHints,IntensiveWakeUpThrottling --process-per-site --no-pings";
 
 /// Whether Feather's window (or a window it owns, such as the find bar) is the one in front.
 /// tao's own "focused" turns false as soon as a page or the toolbar takes the keyboard focus,
@@ -356,13 +362,14 @@ pub fn shortcut_for(vk: u32) -> Option<&'static str> {
         _ if ctrl && !alt && shift && letter(b'N') => "new_incognito",
         _ if ctrl && !alt && shift && letter(b'B') => "toggle_bookmarks_bar",
         _ if ctrl && !alt && shift && letter(b'O') => "bookmarks",
-        _ if ctrl && !alt && shift && letter(b'W') => "quit",
+        _ if ctrl && !alt && shift && letter(b'W') => "close_window",
         _ if ctrl && !alt && shift && key == VK_DELETE => "clear_data",
         _ if ctrl && !alt && shift && key == VK_TAB => "prev_tab",
         _ if ctrl && !alt && !shift && key == VK_TAB => "next_tab",
         _ if ctrl && !alt && key == VK_NEXT => "next_tab",
         _ if ctrl && !alt && key == VK_PRIOR => "prev_tab",
-        _ if ctrl && !alt && !shift && (letter(b'T') || letter(b'N')) => "new_tab",
+        _ if ctrl && !alt && !shift && letter(b'T') => "new_tab",
+        _ if ctrl && !alt && !shift && letter(b'N') => "new_window",
         _ if ctrl && !alt && !shift && (letter(b'W') || key == VK_F4) => "close_tab",
         _ if ctrl && !alt && !shift && letter(b'L') => "focus_address",
         _ if alt && !ctrl && letter(b'D') => "focus_address",
@@ -616,6 +623,74 @@ pub fn enable_drag_regions(wv: &WebView) {
         if let Ok(s9) = wv.webview().Settings().and_then(|s| s.cast::<ICoreWebView2Settings9>()) {
             let _ = s9.SetIsNonClientRegionSupportEnabled(true);
         }
+    }
+}
+
+/// The pointer's position on screen, in physical pixels.
+pub fn cursor_pos() -> (i32, i32) {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
+/// True while the primary mouse button is held down (the right one when the buttons are swapped
+/// in Windows' settings).
+pub fn left_button_down() -> bool {
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let vk = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+    unsafe { GetAsyncKeyState(vk.0 as i32) < 0 }
+}
+
+pub fn escape_down() -> bool {
+    unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 }
+}
+
+/// The top-level window in front at a point on screen (physical pixels), passing over `skip`,
+/// hidden and minimized windows, click-through overlays and windows on other virtual desktops.
+pub fn window_at(pt: (i32, i32), skip: isize) -> Option<isize> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    struct Find {
+        pt: (i32, i32),
+        skip: isize,
+        found: isize,
+    }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        let f = unsafe { &mut *(lp.0 as *mut Find) };
+        unsafe {
+            if h.0 as isize == f.skip || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+                return BOOL(1);
+            }
+            if GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0 {
+                return BOOL(1);
+            }
+            let mut cloaked = 0u32;
+            let size = std::mem::size_of::<u32>() as u32;
+            if DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as _, size).is_ok() && cloaked != 0 {
+                return BOOL(1);
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(h, &mut r).is_ok() && f.pt.0 >= r.left && f.pt.0 < r.right && f.pt.1 >= r.top && f.pt.1 < r.bottom {
+                f.found = h.0 as isize;
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+    let mut f = Find { pt, skip, found: 0 };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut Find as isize));
+    }
+    (f.found != 0).then_some(f.found)
+}
+
+/// Tells a web view its window moved, so the lists and pickers its page opens (a <select>, a date
+/// picker) appear next to the page rather than where the window used to be.
+pub fn notify_moved(wv: &WebView) {
+    unsafe {
+        let _ = wv.controller().NotifyParentWindowPositionChanged();
     }
 }
 

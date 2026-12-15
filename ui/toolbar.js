@@ -71,7 +71,9 @@
     document.body.classList.toggle("incognito", !!s.incognito);
     document.body.classList.toggle("has-bookmarks", Array.isArray(s.bookmarksBar));
     document.body.classList.toggle("single", s.tabs.length <= 1);
-    renderTabs(s);
+    // A tab being dragged keeps its place on screen: the tabs are redrawn when it is let go.
+    if (drag) tabsLater = true;
+    else renderTabs(s);
     $("back").disabled = !s.canBack;
     $("forward").disabled = !s.canForward;
     const reload = $("reload");
@@ -143,7 +145,7 @@
       close.setAttribute("aria-label", "Close tab");
       close.append(icon("close"));
       close.addEventListener("click", (e) => { e.stopPropagation(); send({ cmd: "close", id: t.id }); });
-      close.addEventListener("mousedown", (e) => e.stopPropagation());
+      close.addEventListener("pointerdown", (e) => e.stopPropagation());
       tab.append(close);
 
       if (t.loading) tab.append(el("span", "spinner"));
@@ -158,7 +160,7 @@
         snd.setAttribute("aria-label", snd.title);
         snd.append(icon(t.muted ? "muted" : "sound"));
         snd.addEventListener("click", (e) => { e.stopPropagation(); send({ cmd: "mute", id: t.id }); });
-        snd.addEventListener("mousedown", (e) => e.stopPropagation());
+        snd.addEventListener("pointerdown", (e) => e.stopPropagation());
         tab.append(snd);
       } else if (t.asleep && t.id !== s.active) {
         const z = el("span", "sleep");
@@ -166,9 +168,121 @@
         tab.append(z);
       }
 
-      tab.addEventListener("mousedown", (e) => { if (e.button === 0) send({ cmd: "select", id: t.id }); });
+      tab.addEventListener("pointerdown", (e) => startDrag(e, tab, t.id));
       tab.addEventListener("auxclick", (e) => { if (e.button === 1) send({ cmd: "close", id: t.id }); });
+      tab.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        send({ cmd: "tab_menu", id: t.id, x: e.clientX, y: e.clientY });
+      });
       box.append(tab);
+    }
+  }
+
+  // ---------- dragging tabs ----------
+  // Drag a tab along the strip to put it somewhere else. Pull it out of the strip (down into the
+  // page, up, or past the window's edge) and it moves into a new window that hangs from the
+  // pointer. Feather takes over from there: let go over another window's toolbar to move the tab
+  // there, anywhere else to keep it in its own window, or press Esc to put it back.
+  const PULL_OUT = 30; // pixels beyond the strip before a tab comes out
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+  let drag = null;
+  let tabsLater = false;
+
+  function startDrag(e, tab, id) {
+    if (e.button !== 0 || drag) return;
+    send({ cmd: "select", id });
+    for (const other of $("tabs").children) other.classList.toggle("active", other === tab);
+    drag = { id, tab, pointer: e.pointerId, x0: e.clientX, y0: e.clientY, shift: 0, moved: false };
+    tab.setPointerCapture(e.pointerId);
+  }
+
+  // The tab the dragged one passed slides into its new place instead of jumping there.
+  function slide(el, fromLeft) {
+    if (calm.matches) return;
+    const dx = fromLeft - el.getBoundingClientRect().left;
+    if (dx) el.animate([{ transform: `translateX(${dx}px)` }, { transform: "none" }], { duration: 160, easing: "cubic-bezier(.2,.8,.2,1)" });
+  }
+
+  function moveDrag(e) {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
+    if (!drag.moved) {
+      if (Math.hypot(dx, dy) < 5) return;
+      drag.moved = true;
+      drag.tab.classList.add("dragging");
+    }
+    const box = $("tabs"), el = drag.tab;
+    const strip = $("strip").getBoundingClientRect();
+    const out = e.clientY > strip.bottom + PULL_OUT || e.clientY < strip.top - PULL_OUT ||
+      e.clientX < -PULL_OUT || e.clientX > innerWidth + PULL_OUT;
+    if (out && box.children.length > 1) {
+      const id = drag.id;
+      endDrag(null);
+      send({ cmd: "detach", id, x: e.clientX });
+      return;
+    }
+    // Follow the pointer along the strip, without leaving it.
+    const r = el.getBoundingClientRect(), b = box.getBoundingClientRect();
+    const home = r.left - drag.shift;
+    drag.shift = Math.max(b.left - home, Math.min(b.right - home - r.width, dx));
+    el.style.transform = `translateX(${drag.shift}px)`;
+    // Past the middle of a neighbour: swap places with it.
+    const mid = home + drag.shift + r.width / 2;
+    const next = el.nextElementSibling, prev = el.previousElementSibling;
+    const middle = (n) => { const nr = n.getBoundingClientRect(); return nr.left + nr.width / 2; };
+    if (next && mid > middle(next)) {
+      const from = next.getBoundingClientRect().left, step = next.getBoundingClientRect().width + 1;
+      box.insertBefore(next, el);
+      drag.x0 += step;
+      drag.shift -= step;
+      el.style.transform = `translateX(${drag.shift}px)`;
+      slide(next, from);
+    } else if (prev && mid < middle(prev)) {
+      const from = prev.getBoundingClientRect().left, step = prev.getBoundingClientRect().width + 1;
+      box.insertBefore(el, prev);
+      drag.x0 -= step;
+      drag.shift += step;
+      el.style.transform = `translateX(${drag.shift}px)`;
+      slide(prev, from);
+    }
+  }
+
+  // e: the pointer was let go (the new order is sent); null: the tab was pulled out; "cancel".
+  function endDrag(e) {
+    if (!drag || (e && e !== "cancel" && e.pointerId !== drag.pointer)) return;
+    const d = drag;
+    drag = null;
+    d.tab.classList.remove("dragging");
+    d.tab.style.transform = "";
+    if (d.tab.hasPointerCapture(d.pointer)) d.tab.releasePointerCapture(d.pointer);
+    if (e && e !== "cancel" && d.moved) send({ cmd: "move_tab", id: d.id, index: [...$("tabs").children].indexOf(d.tab) });
+    if (tabsLater || e === "cancel") { tabsLater = false; if (state) renderTabs(state); }
+  }
+  document.addEventListener("pointermove", moveDrag);
+  document.addEventListener("pointerup", endDrag);
+  document.addEventListener("pointercancel", (e) => { if (drag && e.pointerId === drag.pointer) endDrag("cancel"); });
+
+  // ---------- a tab carried over this window from another one ----------
+  // Where it would land: before the first tab whose middle is right of the pointer. A window with
+  // one tab shows no strip, so the tab goes at the end and the address bar lights up instead.
+  function dropSlot(x) {
+    const tabs = [...$("tabs").children];
+    if (document.body.classList.contains("single") || !tabs.length) return { index: tabs.length };
+    let i = tabs.findIndex((t) => { const r = t.getBoundingClientRect(); return x < r.left + r.width / 2; });
+    if (i < 0) i = tabs.length;
+    const r = (tabs[i] || tabs[tabs.length - 1]).getBoundingClientRect();
+    return { index: i, at: tabs[i] ? r.left - 1 : r.right, top: r.top, height: r.height };
+  }
+  function dropHint(x) {
+    const on = typeof x === "number";
+    document.body.classList.toggle("drop-target", on);
+    const caret = $("drop-caret");
+    const slot = on ? dropSlot(x) : null;
+    caret.hidden = !slot || slot.at == null;
+    if (!caret.hidden) {
+      caret.style.left = (slot.at - 1) + "px";
+      caret.style.top = slot.top + "px";
+      caret.style.height = slot.height + "px";
     }
   }
 
@@ -325,7 +439,7 @@
     send({ cmd: "menu", x: r.right - 260, y: r.bottom + 2 });
   });
   $("ram").addEventListener("click", () => run("settings"));
-  window.addEventListener("resize", () => { if (state) renderTabs(state); });
+  window.addEventListener("resize", () => { if (state && !drag) renderTabs(state); });
 
   // Shortcuts while the toolbar itself has keyboard focus (web pages are handled natively).
   document.addEventListener("keydown", (e) => {
@@ -341,7 +455,9 @@
     else if (c && k === "Tab") cmd = s ? "prev_tab" : "next_tab";
     else if (c && k === "PageDown") cmd = "next_tab";
     else if (c && k === "PageUp") cmd = "prev_tab";
-    else if (c && !s && (k === "t" || k === "n")) cmd = "new_tab";
+    else if (c && s && k === "w") cmd = "close_window";
+    else if (c && !s && k === "t") cmd = "new_tab";
+    else if (c && !s && k === "n") cmd = "new_window";
     else if (c && !s && (k === "w" || k === "F4")) cmd = "close_tab";
     else if ((c && k === "l") || (a && k === "d") || k === "F6") cmd = "focus_address";
     else if (c && !s && k === "d") cmd = "bookmark";
@@ -390,6 +506,10 @@
       zoom.title = maximized ? "Restore" : "Maximize";
       zoom.setAttribute("aria-label", maximized ? "Restore window" : "Maximize window");
     },
+    // A tab from another window is carried over this one (x: pointer position), or left (null).
+    dropHint: (x) => dropHint(x),
+    // It was let go at x: where it goes among this window's tabs.
+    dropIndex: (x) => { const i = dropSlot(x).index; dropHint(null); return i; },
     // Full-screen notice (Feather resizes this view to a small bar over the page meanwhile).
     notice: (msg) => {
       $("notice").textContent = msg || "";

@@ -263,6 +263,13 @@ body.single #strip { display: none; }
 .tab .close:hover, .tab .sound:hover { background: var(--hover); color: var(--text); }
 .tab .sleep { position: absolute; right: 8px; top: 7px; display: grid; color: var(--muted); }
 .tab .sleep svg { width: 11px; height: 11px; }
+/* Dragging a tab: it lifts off the strip and follows the pointer. */
+.tab.dragging { z-index: 1; background: var(--tab-active); color: var(--text); box-shadow: var(--tab-shadow), 0 6px 16px rgba(0, 0, 0, .16); transition: none; }
+.tab.dragging::before, .tab.dragging + .tab::before { display: none; }
+/* A tab from another window carried over this one: where it would land. */
+#drop-caret { position: fixed; z-index: 5; width: 2px; border-radius: 1px; background: var(--accent); pointer-events: none; }
+#drop-caret[hidden] { display: none; }
+body.drop-target.single #omni { box-shadow: 0 0 0 2px var(--accent); }
 .tab.narrow { padding: 0 4px; }
 .tab.narrow .title, .tab.narrow .sleep, .tab.narrow .close { display: none; }
 .tab.narrow.active .fav, .tab.narrow.active .spinner { display: none; }

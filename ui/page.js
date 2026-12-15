@@ -207,7 +207,7 @@
             el("button", { class: "btn danger", text: "Clear…", onclick: () => send({ cmd: "clear_data" }) }))),
         el("h2", { text: "Memory saver" }),
         el("div", { class: "card" },
-          toggle("suspend_background", "Put background tabs to sleep", "Tabs you haven't looked at for 20 seconds stop running and use less memory. Tabs playing sound or keeping a live connection, such as chat or a call, stay awake"),
+          toggle("suspend_background", "Put background tabs to sleep", "Tabs you haven't looked at for 20 seconds stop running and use less memory. Tabs playing music or video, or keeping a live connection such as chat or a call, stay awake"),
           choice("unload_after_min", "Unload sleeping tabs after", "Frees all of a tab's memory; it reloads when you click it", [[5, "5 minutes"], [10, "10 minutes"], [30, "30 minutes"], [60, "1 hour"], [0, "Never"]], true),
           toggle("compress_on_minimize", "Compress memory when minimized", "Moves Feather's memory into Windows' compressed store while the window is minimized")),
         el("h2", { text: "Data" }),
@@ -217,7 +217,8 @@
 
     about() {
       const keys = [
-        ["New tab / incognito tab", "Ctrl+T / Ctrl+Shift+N"], ["Close tab / reopen closed tab", "Ctrl+W / Ctrl+Shift+T"],
+        ["New tab / incognito tab", "Ctrl+T / Ctrl+Shift+N"], ["New window / close window", "Ctrl+N / Ctrl+Shift+W"],
+        ["Close tab / reopen closed tab", "Ctrl+W / Ctrl+Shift+T"],
         ["Next / previous tab", "Ctrl+Tab / Ctrl+Shift+Tab"], ["Go to tab 1–8 / last tab", "Ctrl+1…8 / Ctrl+9"],
         ["Address bar", "Ctrl+L, Alt+D, F6"], ["Back / forward", "Alt+Left / Alt+Right"], ["Reload", "F5, Ctrl+R"],
         ["Find in page", "Ctrl+F"], ["Zoom in / out / reset", "Ctrl+Plus / Ctrl+Minus / Ctrl+0"], ["Print", "Ctrl+P"],

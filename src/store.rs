@@ -73,8 +73,17 @@ pub struct Download {
     pub private: bool,
 }
 
+/// The tabs open when Feather last ran: the first window's, then the other windows'.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Session {
+    pub tabs: Vec<SessionTab>,
+    pub active: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_windows: Vec<SessionWindow>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct SessionWindow {
     pub tabs: Vec<SessionTab>,
     pub active: usize,
 }
