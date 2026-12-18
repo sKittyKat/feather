@@ -19,6 +19,7 @@
   --ring: rgba(0, 113, 227, .32);
   --danger: #d70015;
   --menu: #ffffff;
+  --card-shadow: 0 0 0 .5px rgba(0, 0, 0, .12), 0 8px 24px rgba(0, 0, 0, .14), 0 2px 6px rgba(0, 0, 0, .06);
   --light-off: #d1d1d6;
   color-scheme: light dark;
 }
@@ -40,6 +41,7 @@
     --ring: rgba(64, 156, 255, .4);
     --danger: #ff6961;
     --menu: #2c2c2e;
+    --card-shadow: 0 0 0 .5px rgba(255, 255, 255, .14), 0 8px 24px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .3);
     --light-off: #4a4a4d;
   }
 }
@@ -61,6 +63,7 @@ body.incognito {
   --ring: rgba(64, 156, 255, .4);
   --danger: #ff6961;
   --menu: #2c2c2e;
+  --card-shadow: 0 0 0 .5px rgba(255, 255, 255, .14), 0 8px 24px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .3);
   --light-off: #48484a;
   color-scheme: dark;
 }
@@ -98,10 +101,11 @@ svg.mark { fill: currentColor; stroke: none; }
 [hidden] { display: none !important; }
 
 /* ---------- window: the toolbar is the title bar ---------- */
-/* Empty toolbar space moves the window (Windows also maximizes on double-click and opens the
-   window menu on right-click); everything you can click stays clickable. */
-#bar, #strip, #bookmarks { app-region: drag; -webkit-app-region: drag; }
-button, #omni, .tab, #grip, #dropdown { app-region: no-drag; -webkit-app-region: no-drag; }
+/* Empty toolbar space moves the window, a double-click there maximizes it and a right-click opens
+   the window menu; everything you can click stays clickable. toolbar.js reads --region, which is
+   inherited, so the closest rule wins. Not the CSS app-region: see engine::ignore_app_region. */
+#bar, #strip, #bookmarks { --region: drag; }
+button, #omni, .tab, #grip, #dropdown { --region: no-drag; }
 
 #lights { display: flex; align-items: center; gap: 8px; padding: 0 12px 0 6px; }
 .light {
@@ -204,6 +208,71 @@ body.maximized #grip { display: none; }
 }
 #ram:hover { background: var(--hover); color: var(--text); }
 #ram svg { width: 13px; height: 13px; }
+
+/* ---------- downloads: a button that shows how far they are, and a panel listing them ---------- */
+#dl { position: relative; }
+#dl .i-ring { display: none; width: 20px; height: 20px; }
+#dl.running .i-dl { display: none; }
+#dl.running .i-ring { display: block; }
+#dl .track { stroke: color-mix(in srgb, currentColor 16%, transparent); }
+#dl .arc {
+  stroke: var(--accent); stroke-dasharray: 100; stroke-dashoffset: 100;
+  transform: rotate(-90deg); transform-origin: 10px 10px;
+  transition: stroke-dashoffset .45s ease-out;
+}
+/* Size not known: an arc that goes round. */
+#dl.unknown .arc { stroke-dasharray: 26 74; stroke-dashoffset: 0; animation: ring 1.1s linear infinite; }
+@keyframes ring { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+/* A download ended while the panel was closed: blue when done, red when it failed. */
+#dl .dot {
+  position: absolute; right: 5px; top: 5px; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--accent); box-shadow: 0 0 0 2px var(--chrome); display: none;
+}
+#dl.new { color: var(--accent); }
+#dl.new .dot, #dl.failed .dot { display: block; }
+#dl.failed .dot { background: var(--danger); }
+#dl[aria-expanded="true"] { background: var(--press); }
+
+/* A card over the page, under the button. While it is open the toolbar's view is see-through
+   below the toolbar (.see-through), so the page shows around the card; a click there closes it. */
+html.see-through, html.see-through body { background: transparent; }
+#dl-panel {
+  position: absolute; left: 0; right: 0; top: 44px;
+  padding: 4px 0 36px; /* room for the card's shadow */
+  --region: no-drag;
+}
+#dl-panel .box {
+  width: 380px; max-width: calc(100vw - 8px); padding: 6px 0 4px;
+  background: var(--menu);
+  border-radius: 12px;
+  box-shadow: var(--card-shadow);
+}
+#dl-panel .list { max-height: 296px; overflow-y: auto; }
+.dl-row { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 6px 6px 6px 10px; border-radius: 8px; }
+.dl-row:hover { background: var(--hover); }
+.dl-row .ic { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: var(--hover); color: var(--muted); flex: none; }
+.dl-row .ic svg { width: 15px; height: 15px; }
+.dl-row .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.dl-row .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dl-row .sub { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.dl-row[data-state="failed"] .sub, .dl-row[data-state="cancelled"] .sub { color: var(--danger); }
+.dl-row[data-state="failed"] .name, .dl-row[data-state="cancelled"] .name { color: var(--muted); }
+.bar { position: relative; height: 3px; border-radius: 2px; background: color-mix(in srgb, currentColor 13%, transparent); overflow: hidden; }
+/* The bar moves only by transform, so a running download never makes the toolbar lay itself out
+   again. */
+.bar i {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 100%; border-radius: 2px; background: var(--accent);
+  transform-origin: left center; transform: scaleX(0); transition: transform .45s ease-out;
+}
+.bar.unknown i { width: 30%; transform: translateX(-100%); transition: none; animation: slide 1.3s ease-in-out infinite; }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
+.dl-row .act { flex: none; }
+#dl-panel .foot {
+  display: block; width: calc(100% - 12px); height: 30px; margin: 4px 6px 0; padding: 0 10px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--accent);
+  text-align: left; font-size: 12.5px;
+}
+#dl-panel .foot:hover { background: var(--hover); }
 
 /* ---------- favorites bar ---------- */
 #bookmarks {
@@ -327,4 +396,6 @@ body.notice #notice {
   *, *::before, *::after { transition: none !important; }
   .spinner { animation-duration: 2.4s; }
   #omni.loading::after { animation: none; transform: scaleX(1); opacity: .45; }
+  #dl.unknown .arc { animation: none; stroke-dasharray: 100; stroke-dashoffset: 60; }
+  .bar.unknown i { animation: none; width: 100%; transform: none; opacity: .45; }
 }

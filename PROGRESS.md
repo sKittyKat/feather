@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-15 12:21 · 72 completed · 0 in progress · 0 not started
+Updated 2026-12-18 20:02 · 80 completed · 2 in progress · 0 not started
 
 ## To do
 
@@ -136,3 +136,23 @@ Updated 2026-12-15 12:21 · 72 completed · 0 in progress · 0 not started
 | 66 | Tab right-click menu: move to new window, mute, close others; Merge all windows | Completed | 2026-12-15 12:19 |
 | 67 | Save and restore every window's tabs | Completed | 2026-12-15 12:19 |
 | 70 | Test tab dragging, live connections across windows, and memory | Completed | 2026-12-15 12:19 |
+
+## Sign-ins (0.1.3)
+
+| # | Task | Status | Completed |
+|---|------|--------|-----------|
+| 73 | Sign-in pop-ups (Google, Facebook, Apple) open linked to their page and close back to it | Completed | 2026-12-15 22:10 |
+| 74 | Keep a page awake while its sign-in pop-up is open, and tabs you typed in for 5 minutes | Completed | 2026-12-15 22:10 |
+| 75 | Tracking prevention defaults to Balanced (Strict blocked Continue with Facebook) | Completed | 2026-12-15 22:10 |
+| 76 | Test every sign-in pattern on a local test site (pop-up, blank pop-up, redirect, email link, incognito) | Completed | 2026-12-15 22:10 |
+| 77 | You try a real Shopee sign-in with the new build | In Progress |  |
+| 78 | Version 0.1.3, installed on your PC | Completed | 2026-12-15 22:36 |
+| 79 | Setup closes Feather without getting stuck, saving every window's tabs | Completed | 2026-12-15 22:36 |
+
+## Downloads
+
+| # | Task | Status | Completed |
+|---|------|--------|-----------|
+| 80 | Download status indicator in the toolbar, with live progress | Completed | 2026-12-18 13:59 |
+| 81 | Fix: Feather froze for 15-30 s while the downloads panel showed progress (engine drag areas turned off; Feather moves the window itself) | Completed | 2026-12-18 13:59 |
+| 82 | Release the downloads indicator as 0.1.4 and update your Feather | In Progress |  |

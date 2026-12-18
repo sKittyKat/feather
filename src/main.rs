@@ -28,7 +28,7 @@ use store::{SessionTab, SessionWindow, SharedStore, Store};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
-use tao::window::{Fullscreen, Icon, ResizeDirection, Window, WindowBuilder};
+use tao::window::{Fullscreen, Icon, Window, WindowBuilder};
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 use wry::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use wry::http::Request;
@@ -55,9 +55,15 @@ const LIVE_RECHECK: Duration = Duration::from_secs(15);
 const BUSY_GRACE: Duration = Duration::from_secs(60);
 /// A tab that hasn't answered within this time is asked again.
 const LIVE_ANSWER_WAIT: Duration = Duration::from_secs(10);
+/// A page that opened a pop-up (a sign-in window) stays awake while the pop-up is open, up to this
+/// long: it has to receive the result and finish the sign-in, often while you are still in the
+/// pop-up typing a password or a code.
+const POPUP_WAIT: Duration = Duration::from_secs(15 * 60);
 const ZOOM_STEPS: &[f64] = &[0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
 /// How often a window carrying a dragged tab catches up with the pointer.
 const DRAG_STEP: Duration = Duration::from_millis(8);
+/// How often a running download's progress is refreshed.
+const PROGRESS_STEP: Duration = Duration::from_millis(500);
 /// A window a tab was pulled into hangs from the pointer this far below its top edge, in the
 /// address bar row.
 const DRAG_GRAB_Y: f64 = 22.0;
@@ -80,11 +86,17 @@ enum Ev {
     /// Show the warning page for this http URL; `true` when https had a certificate problem.
     Insecure(TabId, String, bool),
     External(TabId, String),
-    Popup { from: TabId, url: String, background: bool },
+    /// A page opened a pop-up or a new-tab link; `request` is the engine's pending request
+    /// (see engine::finish_popup).
+    Popup { from: TabId, url: String, background: bool, request: u64, script_window: bool },
     PopupBlocked(TabId),
+    /// A page asked to close its tab (a sign-in pop-up that is done).
+    CloseRequested(TabId),
     Blocked(TabId, String),
-    Download(TabId, String, PathBuf, bool),
-    DownloadDone(TabId, String, Option<PathBuf>, bool),
+    /// A download started (the store has it already, under this id).
+    Download(TabId, u64),
+    /// A download ended: "done", "failed" or "cancelled", and the bytes saved.
+    DownloadEnd(u64, &'static str, u64),
     /// A menu command, as "<window id>:<command>".
     Cmd(String),
     /// A keyboard shortcut pressed inside a page.
@@ -97,6 +109,8 @@ enum Ev {
     Foreground,
     /// Links handed over by another copy of Feather (see instance.rs).
     Open(Vec<String>),
+    /// Setup asks Feather to quit before it replaces it: every window closes and its tabs are saved.
+    Quit,
     /// A carried tab was let go over a window's toolbar, which worked out where it goes.
     Dropped { tab: TabId, from: WinId, to: WinId, index: usize },
 }
@@ -119,6 +133,9 @@ enum UiMsg {
     Detach { id: TabId, x: f64 },
     Suggest { text: String },
     Dropdown { height: f64 },
+    /// The downloads panel: show a saved file in its folder, or stop a running download.
+    DownloadShow { id: u64 },
+    DownloadCancel { id: u64 },
     Open { url: String, #[serde(default)] new_tab: bool },
     /// The toolbar's own window buttons: close, minimize, zoom, and resizing from the top edge.
     Window { action: String, #[serde(default)] dir: String },
@@ -133,7 +150,8 @@ enum PageMsg {
     HistoryRemove { url: String },
     HistoryClear,
     BookmarkRemove { url: String },
-    DownloadShow { index: usize },
+    DownloadShow { id: u64 },
+    DownloadCancel { id: u64 },
     DownloadsClear,
     Set { key: String, value: serde_json::Value },
     ClearData,
@@ -167,6 +185,13 @@ struct Tab {
     live_seen: Option<Instant>,
     /// When sound last came out of the tab.
     audio_seen: Option<Instant>,
+    /// The tab whose page opened this one: it gets the focus back when this tab closes itself.
+    /// For a pop-up window (a sign-in window), also when it opened: the opener stays awake
+    /// meanwhile (see POPUP_WAIT). Links opening in a new tab don't keep their page awake.
+    opener: Option<(TabId, Option<Instant>)>,
+    /// A pop-up whose page the engine is about to hand over: the tab's webview is built empty and
+    /// becomes that window (see engine::finish_popup).
+    adopt: Option<u64>,
 }
 
 impl Tab {
@@ -189,6 +214,8 @@ impl Tab {
             asked_at: None,
             live_seen: None,
             audio_seen: None,
+            opener: None,
+            adopt: None,
         }
     }
 
@@ -255,9 +282,20 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
     Rect { position: LogicalPosition::new(x, y).into(), size: LogicalSize::new(w.max(0.0), h.max(0.0)).into() }
 }
 
-/// Cleans a download's file name and keeps it inside the user's Downloads folder.
-fn safe_download_path(suggested: &Path) -> Option<PathBuf> {
-    let dir = dirs::download_dir()?;
+/// Where downloads are saved: the user's Downloads folder. Debug builds can use another one, so
+/// tests don't fill yours.
+fn download_dir() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("FEATHER_DOWNLOAD_DIR") {
+        return Some(PathBuf::from(dir));
+    }
+    dirs::download_dir()
+}
+
+/// Cleans a download's file name and keeps it inside the user's Downloads folder, under a name no
+/// file there and no running download (`taken`) has.
+fn safe_download_path(suggested: &Path, taken: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let dir = download_dir()?;
     let raw = suggested.file_name()?.to_string_lossy().into_owned();
     let mut name: String = raw
         .chars()
@@ -283,7 +321,7 @@ fn safe_download_path(suggested: &Path) -> Option<PathBuf> {
     let ext: String = ext.chars().take(20).collect();
     let mut candidate = dir.join(format!("{stem}{ext}"));
     let mut n = 1;
-    while candidate.exists() && n < 1000 {
+    while (candidate.exists() || taken(&candidate)) && n < 1000 {
         candidate = dir.join(format!("{stem} ({n}){ext}"));
         n += 1;
     }
@@ -332,6 +370,9 @@ fn build_toolbar(builder: WebViewBuilder<'_>, window: &Window, wid: WinId, proxy
         .with_default_context_menus(false)
         .with_hotkeys_zoom(false)
         .with_devtools(false)
+        // See-through where the toolbar draws nothing: only around the downloads panel's card (see
+        // .see-through in toolbar.css).
+        .with_transparent(true)
         .with_bounds(rect(0.0, 0.0, w, NAV_BAR))
         .with_custom_protocol("feather".into(), |_, req| pages::serve_ui(req))
         .with_ipc_handler(move |req: Request<String>| {
@@ -342,7 +383,7 @@ fn build_toolbar(builder: WebViewBuilder<'_>, window: &Window, wid: WinId, proxy
         .with_url(nav::UI)
         .build_as_child(window)?;
     engine::harden(&ui, false, "strict");
-    engine::enable_drag_regions(&ui);
+    engine::ignore_app_region(&ui);
     engine::lock_ui_navigation(&ui);
     Ok(ui)
 }
@@ -533,6 +574,11 @@ impl Win {
         let _ = self.ui.evaluate_script(&format!("window.feather&&feather.toast({})", json!(msg)));
     }
 
+    /// Like `toast`, but not while the downloads panel is open: it already shows this.
+    fn download_toast(&self, msg: &str) {
+        let _ = self.ui.evaluate_script(&format!("window.feather&&feather.downloadToast({})", json!(msg)));
+    }
+
     /// Shows or clears (None) where a tab carried over this window would land.
     fn drop_hint(&self, x: Option<f64>) {
         let arg = x.map_or_else(|| "null".to_string(), |x| format!("{x:.0}"));
@@ -644,6 +690,15 @@ struct Drag {
     over: Option<(WinId, i32)>,
 }
 
+/// A running download, and what its speed is worked out from.
+struct Running {
+    id: u64,
+    tab: TabId,
+    at: Instant,
+    received: u64,
+    speed: f64,
+}
+
 struct App {
     proxy: EventLoopProxy<Ev>,
     store: SharedStore,
@@ -664,6 +719,12 @@ struct App {
     ram: u64,
     drag: Option<Drag>,
     next_drag: Instant,
+    running: Vec<Running>,
+    /// Pages of closed tabs that are still downloading a file, kept out of sight and asleep until
+    /// it is done: the engine goes on saving a file after its page closes, but stops saying how
+    /// far it got and how it ended.
+    parked: Vec<(TabId, WebView)>,
+    next_progress: Instant,
 }
 
 impl App {
@@ -672,8 +733,15 @@ impl App {
         let window = window_builder().build(el).expect("could not create the window");
         // The first toolbar starts the shared engine with Feather's switches; every later
         // toolbar and tab joins that engine.
+        #[allow(unused_mut)]
+        let mut args = engine::ENGINE_ARGS.to_string();
+        // Debug builds can open a DevTools port for test recorders (never in a release build).
+        #[cfg(debug_assertions)]
+        if let Some(port) = std::env::var("FEATHER_DEVTOOLS_PORT").ok().and_then(|p| p.parse::<u16>().ok()) {
+            args.push_str(&format!(" --remote-debugging-port={port}"));
+        }
         let ui = build_toolbar(
-            WebViewBuilder::new_with_web_context(&mut ctx).with_additional_browser_args(engine::ENGINE_ARGS),
+            WebViewBuilder::new_with_web_context(&mut ctx).with_additional_browser_args(&args),
             &window,
             1,
             &proxy,
@@ -696,6 +764,9 @@ impl App {
             ram: 0,
             drag: None,
             next_drag: Instant::now(),
+            running: Vec::new(),
+            next_progress: Instant::now(),
+            parked: Vec::new(),
         })
     }
 
@@ -724,6 +795,89 @@ impl App {
     }
 
     /// Redraws every window's toolbar (after a change they all show, like bookmarks).
+    // ---------- downloads ----------
+
+    /// Sends the downloads to every window's toolbar, and to open Downloads pages.
+    fn push_downloads(&self) {
+        let (bar, page) = {
+            let s = self.store.lock().unwrap();
+            let recent: Vec<_> = s.downloads.iter().filter(|d| d.recent).take(50).map(|d| d.view()).collect();
+            (json!(recent), pages::downloads(&s))
+        };
+        for w in &self.wins {
+            if !w.window.is_minimized() {
+                let _ = w.ui.evaluate_script(&format!("window.feather&&feather.downloads({bar})"));
+            }
+            for t in w.tabs.iter().filter(|t| nav::internal_page(&t.url) == Some("downloads") && !t.suspended) {
+                if let Some(wv) = &t.webview {
+                    // The tab may have just moved on to a website, so the script looks where it
+                    // is first: only Feather's own page ever gets the list. (A page can't fake its
+                    // `location`, and can't read a script it is sent.)
+                    let _ = wv.evaluate_script(&format!(
+                        "if(location.origin==={}&&location.pathname==='/downloads'&&window.featherDownloads)featherDownloads({page})",
+                        json!(nav::INTERNAL.trim_end_matches('/'))
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Runs every PROGRESS_STEP while something downloads: how far each one is, and how fast.
+    fn progress_step(&mut self) {
+        self.next_progress = Instant::now() + PROGRESS_STEP;
+        let mut lost = Vec::new();
+        for r in &mut self.running {
+            let (received, total) = match engine::download_now(r.id) {
+                engine::DownloadNow::Running(received, total) => (received, total),
+                engine::DownloadNow::Ended => continue, // its end is on the way (Ev::DownloadEnd)
+                engine::DownloadNow::Gone => {
+                    lost.push((r.id, r.received));
+                    continue;
+                }
+            };
+            let secs = r.at.elapsed().as_secs_f64().max(0.05);
+            let latest = received.saturating_sub(r.received) as f64 / secs;
+            // Smoothed, so the time left doesn't jump around.
+            r.speed = if r.speed == 0.0 { latest } else { r.speed * 0.8 + latest * 0.2 };
+            (r.at, r.received) = (Instant::now(), received);
+            self.store.lock().unwrap().download_progress(r.id, received, total, r.speed as u64);
+        }
+        for (id, bytes) in lost {
+            self.download_ended(id, "failed", bytes);
+        }
+        self.push_downloads();
+    }
+
+    fn download_ended(&mut self, id: u64, end: &str, bytes: u64) {
+        engine::forget_download(id);
+        let tab = self.running.iter().position(|r| r.id == id).map(|i| self.running.remove(i).tab);
+        if let Some(t) = tab.filter(|t| !self.running.iter().any(|r| r.tab == *t)) {
+            self.parked.retain(|(p, _)| *p != t); // its last download ended: the page can close
+        }
+        let Some(d) = self.store.lock().unwrap().finish_download(id, end, bytes) else { return };
+        let name = d.file_name();
+        let msg = match end {
+            "done" => format!("Downloaded {name}"),
+            "cancelled" => format!("Download cancelled: {name}"),
+            _ => format!("Download failed: {name}"),
+        };
+        self.wins[tab.map_or_else(|| self.front(), |t| self.window_of(t))].download_toast(&msg);
+        self.push_downloads();
+    }
+
+    /// Opens a downloaded file's folder. The toolbar and the Downloads page only name the
+    /// download; the path comes from Feather's own list.
+    fn show_download(&self, wi: usize, id: u64) {
+        let path = self.store.lock().unwrap().download(id).map(|d| PathBuf::from(&d.path));
+        if let Some(p) = path {
+            if p.exists() {
+                engine::show_in_folder(&p);
+            } else {
+                self.wins[wi].toast("That file was moved or deleted");
+            }
+        }
+    }
+
     fn push_all(&self) {
         for w in &self.wins {
             w.push_state(self.ram);
@@ -789,9 +943,18 @@ impl App {
     }
 
     fn remove_window(&mut self, wi: usize) {
-        let w = self.wins.remove(wi);
+        let mut w = self.wins.remove(wi);
         if self.drag.as_ref().is_some_and(|d| d.win == w.id) {
             self.drag = None;
+        }
+        for t in std::mem::take(&mut w.tabs) {
+            self.let_go(t);
+        }
+        // Kept pages live in a window: move them to one that stays.
+        if let Some(host) = self.wins.first().map(Win::hwnd) {
+            for (_, wv) in &self.parked {
+                let _ = wv.reparent(host);
+            }
         }
         drop(w); // its pages, toolbar and window close here
         if self.win_index(self.focused).is_none() {
@@ -1003,6 +1166,7 @@ impl App {
         let tab = &win.tabs[ti];
         let id = tab.id;
         let incognito = tab.incognito;
+        let adopt = tab.adopt;
         let gate = tab.gate.clone();
         tab.owner.store(win.hwnd(), Ordering::Relaxed);
         let owner = tab.owner.clone();
@@ -1018,7 +1182,7 @@ impl App {
         };
         let p = self.proxy.clone();
         let store = self.store.clone();
-        let wv = WebViewBuilder::new()
+        let mut builder = WebViewBuilder::new()
             .with_environment(self.env.clone())
             .with_https_scheme(true)
             .with_incognito(incognito)
@@ -1027,8 +1191,12 @@ impl App {
             .with_general_autofill_enabled(false)
             .with_bounds(win.content_rect())
             .with_visible(visible)
-            .with_focused(focused)
-            .with_url(&url)
+            .with_focused(focused);
+        // A pop-up's page comes from the engine: its webview must not load anything itself.
+        if adopt.is_none() {
+            builder = builder.with_url(&url);
+        }
+        let wv = builder
             .with_initialization_script_for_main_only(engine::SMOOTH_VIDEO_JS, false)
             .with_initialization_script_for_main_only(engine::live_connections_js(), true)
             .with_custom_protocol("feather".into(), {
@@ -1063,37 +1231,9 @@ impl App {
                     }
                 }
             })
-            .with_download_started_handler({
-                let p = p.clone();
-                let gate = gate.clone();
-                move |url, path: &mut PathBuf| {
-                    let Some(safe) = safe_download_path(path) else { return false };
-                    // Programs, scripts and shortcuts can run code: ask before saving one.
-                    if runs_code(&safe) {
-                        let name = safe.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                        // The page asking for it; files a page makes itself (blob:, data:) have no host.
-                        let page = gate.current.lock().unwrap().clone();
-                        let site = nav::host_of(&page).or_else(|| nav::host_of(&url)).unwrap_or_else(|| "This page".into());
-                        let text = format!(
-                            "{site} wants to save this file to your Downloads folder:\n\n{name}\n\nFiles of this type can run programs and harm your computer. Only keep it if you trust the site and expected this download.\n\nSave it?"
-                        );
-                        if !engine::confirm(owner.load(Ordering::Relaxed), "Download a program?", &text) {
-                            return false;
-                        }
-                    }
-                    *path = safe.clone();
-                    let _ = p.send_event(Ev::Download(id, url, safe, incognito));
-                    true
-                }
-            })
-            .with_download_completed_handler({
-                let p = p.clone();
-                move |url, path, ok| {
-                    let _ = p.send_event(Ev::DownloadDone(id, url, path, ok));
-                }
-            })
             .build_as_child(&win.window)?;
 
+        engine::ignore_app_region(&wv);
         engine::harden(&wv, smartscreen, &tracking);
         engine::attach_tab_hooks(
             &wv,
@@ -1156,6 +1296,38 @@ impl App {
                         let _ = p.send_event(Ev::Source(id, url));
                     }
                 }),
+                on_download: Box::new({
+                    let p = p.clone();
+                    let gate = gate.clone();
+                    let store = store.clone();
+                    move |r| {
+                        let free_path = || safe_download_path(&r.suggested, |f| store.lock().unwrap().downloading_to(f));
+                        let mut path = free_path()?;
+                        // Programs, scripts and shortcuts can run code: ask before saving one.
+                        if runs_code(&path) {
+                            let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                            // The page asking for it; files a page makes itself (blob:, data:) have no host.
+                            let page = gate.current.lock().unwrap().clone();
+                            let site = nav::host_of(&page).or_else(|| nav::host_of(&r.url)).unwrap_or_else(|| "This page".into());
+                            let text = format!(
+                                "{site} wants to save this file to your Downloads folder:\n\n{name}\n\nFiles of this type can run programs and harm your computer. Only keep it if you trust the site and expected this download.\n\nSave it?"
+                            );
+                            if !engine::confirm(owner.load(Ordering::Relaxed), "Download a program?", &text) {
+                                return None;
+                            }
+                            path = free_path()?; // another download may have taken the name meanwhile
+                        }
+                        let dl = store.lock().unwrap().add_download(&r.url, &path, incognito);
+                        let _ = p.send_event(Ev::Download(id, dl));
+                        Some((dl, path))
+                    }
+                }),
+                on_download_end: Box::new({
+                    let p = p.clone();
+                    move |dl, end, bytes| {
+                        let _ = p.send_event(Ev::DownloadEnd(dl, end, bytes));
+                    }
+                }),
                 on_popup: Box::new({
                     let p = p.clone();
                     let store = store.clone();
@@ -1163,9 +1335,26 @@ impl App {
                         let block = store.lock().unwrap().settings.block_popups;
                         if block && !r.user_initiated {
                             let _ = p.send_event(Ev::PopupBlocked(id));
-                        } else {
-                            let _ = p.send_event(Ev::Popup { from: id, url: r.url, background: r.background });
+                            return false;
                         }
+                        if !nav::popup_allowed(&r.url) {
+                            let _ = p.send_event(Ev::Blocked(id, r.url));
+                            return false;
+                        }
+                        let _ = p.send_event(Ev::Popup {
+                            from: id,
+                            url: r.url,
+                            background: r.background,
+                            request: r.id,
+                            script_window: r.script_window,
+                        });
+                        true
+                    }
+                }),
+                on_close: Box::new({
+                    let p = p.clone();
+                    move || {
+                        let _ = p.send_event(Ev::CloseRequested(id));
                     }
                 }),
                 on_nav_done: Box::new({
@@ -1229,6 +1418,56 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         let tab = Tab::new(id, incognito, url.unwrap_or_else(nav::newtab), String::new());
+        self.insert_tab(wi, tab, background, after_active);
+    }
+
+    /// Opens the tab a page asked for: a pop-up linked to its opener (a sign-in window) or a link
+    /// opening in a new tab. It goes right after the opener, and its page is the one the engine
+    /// hands over, so `window.open` returns it to the opener.
+    fn open_popup(&mut self, from: TabId, url: String, background: bool, request: u64, script_window: bool) {
+        let Some((wi, i)) = self.find_tab(from) else {
+            engine::finish_popup(request, None);
+            return;
+        };
+        if i != self.wins[wi].active {
+            self.switch_to(wi, i, true);
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut tab = Tab::new(id, self.wins[wi].tabs[i].incognito, url, String::new());
+        tab.opener = Some((from, script_window.then(Instant::now)));
+        tab.adopt = Some(request);
+        self.insert_tab(wi, tab, background, true);
+        let Some((wi, ti)) = self.find_tab(id) else {
+            engine::finish_popup(request, None);
+            return;
+        };
+        let t = &mut self.wins[wi].tabs[ti];
+        t.adopt = None;
+        engine::finish_popup(request, t.webview.as_ref());
+        if t.webview.is_none() {
+            let mut cf = ControlFlow::Wait;
+            self.close_tab(wi, ti, &mut cf);
+        }
+    }
+
+    /// A page closed its own tab (`window.close()`): a sign-in pop-up that is done goes back to
+    /// the page that opened it.
+    fn close_requested(&mut self, id: TabId, cf: &mut ControlFlow) {
+        let Some((wi, ti)) = self.find_tab(id) else { return };
+        let opener = self.wins[wi].tabs[ti].opener.map(|(o, _)| o);
+        let was_active = ti == self.wins[wi].active;
+        self.close_tab(wi, ti, cf);
+        if was_active {
+            if let Some((owi, oti)) = opener.and_then(|o| self.find_tab(o)) {
+                if owi == wi || !self.wins[owi].window.is_minimized() {
+                    self.switch_to(owi, oti, true);
+                }
+            }
+        }
+    }
+
+    fn insert_tab(&mut self, wi: usize, tab: Tab, background: bool, after_active: bool) {
         let w = &mut self.wins[wi];
         let idx = if after_active && !w.tabs.is_empty() { (w.active + 1).min(w.tabs.len()) } else { w.tabs.len() };
         w.tabs.insert(idx, tab);
@@ -1305,7 +1544,7 @@ impl App {
         }
         let tab = self.wins[wi].tabs.remove(idx);
         remember(&mut self.closed, &tab);
-        drop(tab); // frees the tab's page and its memory
+        self.let_go(tab); // frees the tab's page and its memory
         let w = &mut self.wins[wi];
         if w.tabs.is_empty() {
             self.close_window(wi, cf);
@@ -1315,6 +1554,20 @@ impl App {
             w.active = w.active.saturating_sub(1).min(w.tabs.len() - 1);
         }
         self.show_active(wi, true);
+    }
+
+    /// Closes a tab's page, or keeps it out of sight and asleep while it still downloads a file
+    /// (see `parked`).
+    fn let_go(&mut self, mut tab: Tab) {
+        if !self.running.iter().any(|r| r.tab == tab.id) {
+            return;
+        }
+        if let Some(wv) = tab.webview.take() {
+            let _ = wv.set_visible(false);
+            engine::set_muted(&wv, true);
+            engine::try_suspend(&wv);
+            self.parked.push((tab.id, wv));
+        }
     }
 
     fn toggle_mute(&mut self, wi: usize, idx: usize) {
@@ -1378,10 +1631,10 @@ impl App {
                     let keep = w.tabs.remove(ti);
                     let others = std::mem::replace(&mut w.tabs, vec![keep]);
                     w.active = 0;
-                    for t in &others {
-                        remember(&mut self.closed, t);
+                    for t in others {
+                        remember(&mut self.closed, &t);
+                        self.let_go(t);
                     }
-                    drop(others);
                     self.show_active(wi, true);
                 }
                 _ => {}
@@ -1523,6 +1776,7 @@ impl App {
             s.http_allowed.clear();
         }
         self.closed.clear();
+        self.push_downloads();
         self.wins[wi].toast("Browsing data cleared");
     }
 
@@ -1651,18 +1905,9 @@ impl App {
                 }
                 self.last_external = Some(Instant::now());
             }
-            Ev::Popup { from, url, background } => {
-                let Some((wi, i)) = self.find_tab(from) else { return };
-                let incognito = self.wins[wi].tabs[i].incognito;
-                if !matches!(nav::scheme_of(&url).as_str(), "http" | "https" | "blob") || nav::is_internal(&url) {
-                    self.wins[wi].toast("Blocked a pop-up with an unsafe address");
-                    return;
-                }
-                if i != self.wins[wi].active {
-                    self.switch_to(wi, i, true);
-                }
-                self.new_tab(wi, Some(url), incognito, background, true);
-            }
+            Ev::Popup { from, url, background, request, script_window } => self.open_popup(from, url, background, request, script_window),
+            Ev::CloseRequested(id) => self.close_requested(id, cf),
+            Ev::Quit => self.quit(cf),
             Ev::PopupBlocked(id) => self.wins[self.window_of(id)].toast("Pop-up blocked"),
             Ev::Blocked(id, url) => {
                 let scheme = nav::scheme_of(&url);
@@ -1675,18 +1920,17 @@ impl App {
                 };
                 self.wins[self.window_of(id)].toast(&msg);
             }
-            Ev::Download(id, url, path, private) => {
-                self.store.lock().unwrap().add_download(&url, &path, private);
-                let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                self.wins[self.window_of(id)].toast(&format!("Downloading {name}"));
-            }
-            Ev::DownloadDone(id, url, path, ok) => {
-                let d = self.store.lock().unwrap().finish_download(&url, path.as_deref(), ok);
-                if let Some(d) = d {
-                    let name = Path::new(&d.path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.wins[self.window_of(id)].toast(&if ok { format!("Downloaded {name}") } else { format!("Download failed: {name}") });
+            Ev::Download(tab, id) => {
+                let Some(name) = self.store.lock().unwrap().download(id).map(|d| d.file_name()) else { return };
+                let now = Instant::now();
+                if self.running.is_empty() {
+                    self.next_progress = now + PROGRESS_STEP;
                 }
+                self.running.push(Running { id, tab, at: now, received: 0, speed: 0.0 });
+                self.wins[self.window_of(tab)].download_toast(&format!("Downloading {name}"));
+                self.push_downloads();
             }
+            Ev::DownloadEnd(id, end, bytes) => self.download_ended(id, end, bytes),
             Ev::Cmd(s) => {
                 // "<window id>:<command>"; a window closed meanwhile hands it to the one in front.
                 let (wid, cmd) = s.split_once(':').unwrap_or(("", s.as_str()));
@@ -1812,6 +2056,8 @@ impl App {
                 let w = &self.wins[wi];
                 w.push_state(self.ram);
                 w.push_frame();
+                self.push_downloads();
+                let w = &self.wins[wi];
                 if w.active_tab().is_some_and(|t| nav::internal_page(&t.url) == Some("newtab")) {
                     w.focus_address();
                 }
@@ -1876,6 +2122,8 @@ impl App {
                 }
                 w.layout();
             }
+            UiMsg::DownloadShow { id } => self.show_download(wi, id),
+            UiMsg::DownloadCancel { id } => engine::cancel_download(id),
             UiMsg::Open { url, new_tab } => self.open_from_user(wi, url, new_tab),
             UiMsg::Window { action, dir } => {
                 let w = &self.wins[wi];
@@ -1883,14 +2131,17 @@ impl App {
                     "close" => self.close_window(wi, cf),
                     "minimize" => w.window.set_minimized(true),
                     "zoom" => w.window.set_maximized(!w.window.is_maximized()),
+                    // Pressed and dragged on empty toolbar space: the toolbar is the title bar.
+                    "move" => engine::grab(w.hwnd(), engine::Grab::Move),
+                    "menu" => engine::window_menu(w.hwnd()),
                     // The toolbar covers the window's top edge, so it passes on drags that start there.
                     "resize" if !w.window.is_maximized() => {
-                        let dir = match dir.as_str() {
-                            "nw" => ResizeDirection::NorthWest,
-                            "ne" => ResizeDirection::NorthEast,
-                            _ => ResizeDirection::North,
+                        let edge = match dir.as_str() {
+                            "nw" => engine::Grab::TopLeft,
+                            "ne" => engine::Grab::TopRight,
+                            _ => engine::Grab::Top,
                         };
-                        let _ = w.window.drag_resize_window(dir);
+                        engine::grab(w.hwnd(), edge);
                     }
                     _ => {}
                 }
@@ -1941,18 +2192,12 @@ impl App {
                 self.store.lock().unwrap().remove_bookmark(&url);
                 self.push_all();
             }
-            ("downloads", PageMsg::DownloadShow { index }) => {
-                // The page sends only a position; the path comes from Feather's own list.
-                let path = self.store.lock().unwrap().downloads.get(index).map(|d| PathBuf::from(&d.path));
-                if let Some(p) = path {
-                    if p.exists() {
-                        engine::show_in_folder(&p);
-                    } else {
-                        self.wins[wi].toast("That file was moved or deleted");
-                    }
-                }
+            ("downloads", PageMsg::DownloadShow { id }) => self.show_download(wi, id),
+            ("downloads", PageMsg::DownloadCancel { id }) => engine::cancel_download(id),
+            ("downloads", PageMsg::DownloadsClear) => {
+                self.store.lock().unwrap().clear_downloads();
+                self.push_downloads();
             }
-            ("downloads", PageMsg::DownloadsClear) => self.store.lock().unwrap().clear_downloads(),
             ("settings", PageMsg::Set { key, value }) => self.apply_setting(&key, &value),
             ("settings", PageMsg::ClearData) => self.clear_data(wi),
             ("insecure", PageMsg::AllowHttp { url }) => {
@@ -2022,6 +2267,17 @@ impl App {
         self.next_tick = Instant::now() + TICK;
         let settings = self.store.lock().unwrap().settings.clone();
         let mut changed = vec![false; self.wins.len()];
+        let waiting_for_popup: std::collections::HashSet<TabId> = self
+            .wins
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .filter_map(|t| match t.opener {
+                Some((o, Some(at))) if at.elapsed() < POPUP_WAIT => Some(o),
+                _ => None,
+            })
+            .collect();
+        // A download belongs to the tab it started in, and stops with it.
+        let downloading: std::collections::HashSet<TabId> = self.running.iter().map(|r| r.tab).collect();
 
         for (wi, w) in self.wins.iter_mut().enumerate() {
             let shown = w.active;
@@ -2047,6 +2303,9 @@ impl App {
                 if !t.low_mem {
                     let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
                     t.low_mem = true;
+                }
+                if waiting_for_popup.contains(&t.id) || downloading.contains(&t.id) {
+                    continue;
                 }
                 let due = rest_due(t, &settings);
                 // Already asleep, so nothing live can be cut off.
@@ -2286,9 +2545,15 @@ fn main() {
             let _ = p.lock().unwrap().send_event(Ev::Foreground);
         });
         let p = Mutex::new(proxy.clone());
-        instance::listen(move |links| {
-            let _ = p.lock().unwrap().send_event(Ev::Open(links));
-        });
+        let q = Mutex::new(proxy.clone());
+        instance::listen(
+            move |links| {
+                let _ = p.lock().unwrap().send_event(Ev::Open(links));
+            },
+            move || {
+                let _ = q.lock().unwrap().send_event(Ev::Quit);
+            },
+        );
     }
 
     let mut app = match App::new(&event_loop, proxy, store) {
@@ -2306,6 +2571,9 @@ fn main() {
         }
         if app.drag.is_some() && Instant::now() >= app.next_drag {
             app.drag_step();
+        }
+        if !app.running.is_empty() && Instant::now() >= app.next_progress {
+            app.progress_step();
         }
         match event {
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
@@ -2340,6 +2608,9 @@ fn main() {
             }
             if app.drag.is_some() {
                 wake = wake.min(app.next_drag);
+            }
+            if !app.running.is_empty() {
+                wake = wake.min(app.next_progress);
             }
             *control_flow = ControlFlow::WaitUntil(wake);
         }

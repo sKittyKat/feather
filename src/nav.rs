@@ -353,6 +353,20 @@ pub fn frame_allowed(url: &str, top: &str) -> bool {
     }
 }
 
+/// Addresses a page may open in a pop-up or new tab: web pages, pages it made itself (blob:),
+/// and an empty window (about:blank) that the page fills in or sends on, as many sign-in
+/// scripts do. Never Feather's own pages, files or app links; the new tab's navigations then
+/// go through `decide` like any other.
+pub fn popup_allowed(url: &str) -> bool {
+    match scheme_of(url).as_str() {
+        "http" | "https" => !is_feather_host(url),
+        "blob" => true,
+        "about" => url.eq_ignore_ascii_case("about:blank"),
+        "" => url.is_empty(),
+        _ => false,
+    }
+}
+
 /// Whether a failed https attempt should offer the http site (behind the warning page), and
 /// why: `Some(true)` for a certificate problem, `Some(false)` when https just doesn't answer.
 /// Name lookups, cancelled loads and sign-in prompts never fall back.
@@ -367,6 +381,22 @@ pub fn fallback_reason(status: i32) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popups() {
+        assert!(popup_allowed("https://accounts.google.com/o/oauth2/v2/auth?client_id=x"));
+        assert!(popup_allowed("http://example.com/"));
+        assert!(popup_allowed("about:blank"));
+        assert!(popup_allowed(""));
+        assert!(popup_allowed("blob:https://example.com/1234"));
+        assert!(!popup_allowed("https://feather.internal/settings"));
+        assert!(!popup_allowed("https://user@feather.internal:8080/history"));
+        assert!(!popup_allowed("about:settings"));
+        assert!(!popup_allowed("file:///C:/Windows/win.ini"));
+        assert!(!popup_allowed("javascript:alert(1)"));
+        assert!(!popup_allowed("data:text/html,hi"));
+        assert!(!popup_allowed("ms-settings:privacy"));
+    }
 
     #[test]
     fn typed_input() {

@@ -6,7 +6,8 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::Registry::*;
@@ -161,6 +162,35 @@ pub fn feather_running(p: &Paths) -> bool {
     !processes_of(&p.exe).is_empty()
 }
 
+/// Feather's mailbox window and its "quit" message (they must match src/instance.rs).
+const FEATHER_MAILBOX: PCWSTR = windows::core::w!("Feather.Instance");
+const FEATHER_QUIT: usize = 0x4654_5154;
+
+/// Asks Feather 0.1.3 or later to quit: it closes every window and saves all their tabs.
+/// Returns false for an older Feather, which doesn't know this message.
+unsafe fn ask_feather_to_quit(pids: &[u32]) -> bool {
+    unsafe {
+        let Ok(mailbox) = FindWindowExW(Some(HWND_MESSAGE), None, FEATHER_MAILBOX, PCWSTR::null()) else { return false };
+        let mut owner = 0;
+        GetWindowThreadProcessId(mailbox, Some(&mut owner));
+        if !pids.contains(&owner) {
+            return false;
+        }
+        let data = COPYDATASTRUCT { dwData: FEATHER_QUIT, cbData: 0, lpData: std::ptr::null_mut() };
+        let mut result = 0usize;
+        let sent = SendMessageTimeoutW(
+            mailbox,
+            WM_COPYDATA,
+            WPARAM(0),
+            LPARAM(&data as *const _ as isize),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            5000,
+            Some(&mut result),
+        );
+        sent.0 != 0 && result == 1
+    }
+}
+
 /// Asks the installed Feather to close the way its own close button does (so it saves your tabs),
 /// and waits for it.
 fn close_feather(p: &Paths) -> Result<(), String> {
@@ -168,19 +198,29 @@ fn close_feather(p: &Paths) -> Result<(), String> {
     if pids.is_empty() {
         return Ok(());
     }
+    // An older Feather: close its browser windows. Never the hidden helper window its window
+    // library keeps (it is "visible" but transparent): closing that one leaves Feather unable to
+    // finish quitting, and Setup would then wait for it in vain.
     unsafe extern "system" fn post_close(hwnd: HWND, pid: LPARAM) -> BOOL {
         let mut owner = 0;
         unsafe {
             GetWindowThreadProcessId(hwnd, Some(&mut owner));
-            if owner as isize == pid.0 && IsWindowVisible(hwnd).as_bool() && GetWindow(hwnd, GW_OWNER).is_err() {
+            let mut class = [0u16; 64];
+            let len = GetClassNameW(hwnd, &mut class) as usize;
+            let helper = String::from_utf16_lossy(&class[..len]) == "Tao Thread Event Target"
+                || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0) != 0;
+            if owner as isize == pid.0 && IsWindowVisible(hwnd).as_bool() && GetWindow(hwnd, GW_OWNER).is_err() && !helper {
                 let _ = PostMessageW(Some(hwnd), WM_CLOSE, Default::default(), Default::default());
             }
         }
         BOOL(1)
     }
+    let asked = unsafe { ask_feather_to_quit(&pids) };
     for &pid in &pids {
         unsafe {
-            let _ = EnumWindows(Some(post_close), LPARAM(pid as isize));
+            if !asked {
+                let _ = EnumWindows(Some(post_close), LPARAM(pid as isize));
+            }
             if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
                 let closed = WaitForSingleObject(h, 15_000) == WAIT_OBJECT_0;
                 let _ = CloseHandle(h);

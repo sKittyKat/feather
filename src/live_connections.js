@@ -4,8 +4,9 @@
 // YouTube playlist would stop at the end of the song. So before a tab sleeps, Feather asks this
 // script whether the page is busy: it holds a live connection (an open WebSocket or server-sent
 // event stream, or a WebRTC call), or it is playing sound or video that isn't muted, even in a
-// silent moment (between two videos, an ad starting, buffering). If so, the tab stays awake.
-// Nothing is sent anywhere, and the connections and players work as before.
+// silent moment (between two videos, an ad starting, buffering), or you typed into it in the last
+// few minutes (a sign-in waiting for the code from your email or phone, a half-written message).
+// If so, the tab stays awake. Nothing is sent anywhere, and the connections and players work as before.
 // Runs in the top frame only; connections opened inside a web worker aren't seen.
 (() => {
   const held = new Set(); // [connection, isOpen]
@@ -54,6 +55,10 @@
     }
     return false;
   };
+  // Typing by you (not by the page's own scripts) into a field, text box or editor.
+  let typed = -Infinity;
+  addEventListener("input", (e) => { if (e.isTrusted) typed = performance.now(); }, { capture: true, passive: true });
+  const typedLately = () => performance.now() - typed < 5 * 60 * 1000;
   // Feather's question. Its name is random for each run of Feather; it can't be removed or replaced.
-  Object.defineProperty(window, "__FEATHER_LIVE__", { value: () => { prune(); return held.size > 0 || playing(); } });
+  Object.defineProperty(window, "__FEATHER_LIVE__", { value: () => { prune(); return held.size > 0 || playing() || typedLately(); } });
 })();

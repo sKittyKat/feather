@@ -25,11 +25,16 @@ const MUTEX: PCWSTR = w!("Local\\Feather.Dev.Instance");
 const CLASS: PCWSTR = w!("Feather.Dev.Instance");
 /// Marks Feather's own messages ("FTHR"), so other WM_COPYDATA traffic is ignored.
 const MAGIC: usize = 0x4654_4852;
+/// "Close every window and quit" ("FTQT", no data), sent by Setup before it replaces Feather. It
+/// saves the tabs of every window, which closing the windows one by one wouldn't. Setup has its
+/// own copy of this value (setup/system.rs).
+const QUIT: usize = 0x4654_5154;
 /// Limits on what a message may carry: it comes from another program.
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_LINKS: usize = 16;
 
 static ON_OPEN: OnceLock<Box<dyn Fn(Vec<String>) + Send + Sync>> = OnceLock::new();
+static ON_QUIT: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
 /// The links Feather was started with. Windows starts it as `feather.exe --single-argument <link>`
 /// for a clicked link or file (see the installer): everything after the flag is one link, spaces
@@ -90,8 +95,9 @@ unsafe fn send(target: HWND, links: &[String]) -> bool {
 
 /// Opens the mailbox other copies of Feather send links to. `on_open` runs on the UI thread with
 /// the links (none means "just come to the front"); they are untrusted text, checked like typed input.
-pub fn listen(on_open: impl Fn(Vec<String>) + Send + Sync + 'static) {
-    if ON_OPEN.set(Box::new(on_open)).is_err() {
+/// `on_quit` runs when Setup asks Feather to quit.
+pub fn listen(on_open: impl Fn(Vec<String>) + Send + Sync + 'static, on_quit: impl Fn() + Send + Sync + 'static) {
+    if ON_OPEN.set(Box::new(on_open)).is_err() || ON_QUIT.set(Box::new(on_quit)).is_err() {
         return;
     }
     unsafe {
@@ -119,6 +125,12 @@ pub fn listen(on_open: impl Fn(Vec<String>) + Send + Sync + 'static) {
 unsafe extern "system" fn mailbox(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_COPYDATA && lparam.0 != 0 {
         let data = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
+        if data.dwData == QUIT && data.cbData == 0 {
+            if let Some(f) = ON_QUIT.get() {
+                f();
+            }
+            return LRESULT(1);
+        }
         if data.dwData != MAGIC || data.cbData as usize > MAX_BYTES || (data.cbData > 0 && data.lpData.is_null()) {
             return LRESULT(0);
         }

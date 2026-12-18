@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -38,7 +39,9 @@ impl Default for Settings {
             restore_session: true,
             show_bookmarks_bar: true,
             https_first: true,
-            tracking_prevention: "strict".into(),
+            // Edge's own default. Strict also blocks the scripts behind "Sign in with Facebook"
+            // and similar buttons, so those sign-ins silently do nothing.
+            tracking_prevention: "balanced".into(),
             smartscreen: true,
             block_popups: true,
             suspend_background: true,
@@ -63,14 +66,111 @@ pub struct HistoryEntry {
     pub count: u32,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Download {
+    /// Names the download for this run of Feather (see `next_download_id`).
+    #[serde(skip)]
+    pub id: u64,
     pub url: String,
     pub path: String,
-    pub state: String, // "in_progress" | "done" | "failed"
+    pub state: String, // "in_progress" | "done" | "failed" | "cancelled"
     pub started: u64,
+    /// Bytes saved so far; the file's size once it is done. 0 in lists from before Feather 0.1.3.
+    #[serde(default)]
+    pub received: u64,
+    /// The whole file's size, when the server said it.
+    #[serde(skip)]
+    pub total: Option<u64>,
+    /// Bytes per second, smoothed; 0 until it is known.
+    #[serde(skip)]
+    pub speed: u64,
+    /// Started in this run of Feather: these are the ones the toolbar shows.
+    #[serde(skip)]
+    pub recent: bool,
     #[serde(skip)]
     pub private: bool,
+}
+
+/// A new download's id, unique for this run of Feather.
+pub fn next_download_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Download {
+    pub fn active(&self) -> bool {
+        self.state == "in_progress"
+    }
+
+    pub fn file_name(&self) -> String {
+        Path::new(&self.path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// How much is done, 0 to 100, if the file's size is known.
+    pub fn percent(&self) -> Option<f64> {
+        let total = self.total.filter(|t| *t > 0)?;
+        Some((self.received as f64 / total as f64 * 100.0).min(100.0))
+    }
+
+    /// The line under the file's name: "12 MB of 50 MB · 3.2 MB/s · 12 s left".
+    pub fn status(&self) -> String {
+        match self.state.as_str() {
+            "done" if self.received > 0 => format!("Done · {}", size_text(self.received)),
+            "done" => "Done".into(),
+            "cancelled" => "Cancelled".into(),
+            "failed" => "Failed or stopped".into(),
+            _ if self.received == 0 => "Starting…".into(),
+            _ => {
+                let total = self.total.filter(|t| *t >= self.received);
+                let mut s = size_text(self.received);
+                if let Some(t) = total {
+                    s += &format!(" of {}", size_text(t));
+                }
+                if self.speed > 0 {
+                    s += &format!(" · {}/s", size_text(self.speed));
+                    if let Some(t) = total {
+                        s += &format!(" · {}", time_left((t - self.received).div_ceil(self.speed)));
+                    }
+                }
+                s
+            }
+        }
+    }
+
+    /// What the toolbar and the Downloads page show (never the full path).
+    pub fn view(&self) -> serde_json::Value {
+        serde_json::json!({
+            "id": self.id,
+            "url": self.url,
+            "file": self.file_name(),
+            "state": self.state,
+            "status": self.status(),
+            "percent": self.percent(),
+        })
+    }
+}
+
+/// A size the way Windows shows it (1 KB = 1024 bytes).
+fn size_text(bytes: u64) -> String {
+    if bytes < 1000 {
+        return format!("{bytes} bytes");
+    }
+    let (mut v, mut unit) = (bytes as f64 / 1024.0, 0);
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    while v >= 999.5 && unit < UNITS.len() - 1 {
+        v /= 1024.0;
+        unit += 1;
+    }
+    if unit > 0 && v < 99.95 { format!("{v:.1} {}", UNITS[unit]) } else { format!("{v:.0} {}", UNITS[unit]) }
+}
+
+fn time_left(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{} s left", secs.max(1)),
+        60..3600 => format!("{} min left", secs.div_ceil(60)),
+        3600..86400 => format!("{} h {} min left", secs / 3600, secs % 3600 / 60),
+        _ => "more than a day left".into(),
+    }
 }
 
 /// The tabs open when Feather last ran: the first window's, then the other windows'.
@@ -124,11 +224,19 @@ impl Store {
     pub fn load() -> Self {
         let dir = Self::data_dir();
         let _ = std::fs::create_dir_all(&dir);
+        let mut downloads: Vec<Download> = read_json(&dir.join("downloads.json")).unwrap_or_default();
+        for d in &mut downloads {
+            d.id = next_download_id();
+            // Still running when Feather last closed, which ended it.
+            if d.active() {
+                d.state = "failed".into();
+            }
+        }
         Self {
             settings: read_json(&dir.join("settings.json")).unwrap_or_default(),
             bookmarks: read_json(&dir.join("bookmarks.json")).unwrap_or_default(),
             history: read_json(&dir.join("history.json")).unwrap_or_default(),
-            downloads: read_json(&dir.join("downloads.json")).unwrap_or_default(),
+            downloads,
             http_allowed: HashSet::new(),
             history_dirty: false,
             dir,
@@ -232,38 +340,55 @@ impl Store {
         self.flush_history();
     }
 
-    pub fn add_download(&mut self, url: &str, path: &Path, private: bool) {
+    /// Notes a download that starts now; returns its id.
+    pub fn add_download(&mut self, url: &str, path: &Path, private: bool) -> u64 {
+        let id = next_download_id();
         self.downloads.insert(
             0,
             Download {
+                id,
                 url: clip_url(url),
                 path: path.to_string_lossy().into_owned(),
                 state: "in_progress".into(),
                 started: now(),
+                recent: true,
                 private,
+                ..Default::default()
             },
         );
         self.downloads.truncate(MAX_DOWNLOADS);
         self.save_downloads();
+        id
     }
 
-    pub fn finish_download(&mut self, url: &str, path: Option<&Path>, ok: bool) -> Option<Download> {
-        let url = clip_url(url);
-        let d = self
-            .downloads
-            .iter_mut()
-            .find(|d| d.url == url && d.state == "in_progress")?;
-        d.state = if ok { "done".into() } else { "failed".into() };
-        if let Some(p) = path {
-            d.path = p.to_string_lossy().into_owned();
+    pub fn download(&self, id: u64) -> Option<&Download> {
+        self.downloads.iter().find(|d| d.id == id)
+    }
+
+    /// Whether a running download is already saving to this file.
+    pub fn downloading_to(&self, path: &Path) -> bool {
+        let path = path.to_string_lossy().to_lowercase();
+        self.downloads.iter().any(|d| d.active() && d.path.to_lowercase() == path)
+    }
+
+    pub fn download_progress(&mut self, id: u64, received: u64, total: Option<u64>, speed: u64) {
+        if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id && d.active()) {
+            (d.received, d.total, d.speed) = (received, total, speed);
         }
+    }
+
+    /// Ends a running download: `state` is "done", "failed" or "cancelled".
+    pub fn finish_download(&mut self, id: u64, state: &str, received: u64) -> Option<Download> {
+        let d = self.downloads.iter_mut().find(|d| d.id == id && d.active())?;
+        d.state = state.into();
+        d.received = received;
         let out = d.clone();
         self.save_downloads();
         Some(out)
     }
 
     pub fn clear_downloads(&mut self) {
-        self.downloads.retain(|d| d.state == "in_progress");
+        self.downloads.retain(Download::active);
         self.save_downloads();
     }
 

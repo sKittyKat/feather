@@ -3,7 +3,7 @@
 //! to be framed, and is unreadable from other sites.
 
 use crate::nav;
-use crate::store::SharedStore;
+use crate::store::{SharedStore, Store};
 use serde_json::json;
 use std::borrow::Cow;
 use wry::http::{Request, Response, StatusCode, header};
@@ -102,12 +102,7 @@ fn page_data(page: &str, store: &SharedStore) -> serde_json::Value {
         "bookmarks" => json!({
             "items": s.bookmarks.iter().map(|b| json!({"title": b.title, "url": b.url, "added": b.added})).collect::<Vec<_>>(),
         }),
-        "downloads" => json!({
-            "items": s.downloads.iter().enumerate().map(|(i, d)| {
-                let file = std::path::Path::new(&d.path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                json!({"index": i, "url": d.url, "file": file, "state": d.state, "started": d.started})
-            }).collect::<Vec<_>>(),
-        }),
+        "downloads" => json!({ "items": downloads(&s) }),
         "settings" => json!({
             "settings": s.settings,
             "data_dir": crate::store::Store::data_dir().to_string_lossy(),
@@ -120,6 +115,11 @@ fn page_data(page: &str, store: &SharedStore) -> serde_json::Value {
         }),
         _ => json!({}),
     }
+}
+
+/// The Downloads page's list (also sent to an open page as it changes).
+pub fn downloads(s: &Store) -> serde_json::Value {
+    json!(s.downloads.iter().map(|d| d.view()).collect::<Vec<_>>())
 }
 
 /// Builds the page. Data goes in a non-executable JSON block, escaped so page titles from the

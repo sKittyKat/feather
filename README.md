@@ -20,8 +20,8 @@ needs no admin rights. Setup:
   "Open with" for web pages, PDFs and SVG/WebP images, and Win+R `feather` starts it;
 - lists Feather in **Settings > Apps > Installed apps**, with Uninstall.
 
-Setup checks that it arrived whole before installing anything. If Feather is open, Setup closes
-it first, the same way its own close button does, so your tabs are saved.
+Setup checks that it arrived whole before installing anything. If Feather is open, Setup asks it
+to quit first, so the tabs of all its windows are saved.
 
 **Updating**: run a newer FeatherSetup.exe. It replaces Feather and keeps your bookmarks,
 history, settings and tabs.
@@ -56,8 +56,18 @@ You can also skip Setup and run `feather.exe` directly from any folder of its ow
 - New tab page with your most visited sites
 - Bookmarks (star button, Ctrl+D) with a bookmarks bar and a bookmarks page
 - History page with search, per-day groups and delete
-- Downloads saved to your Downloads folder, with a downloads page
+- Downloads saved to your Downloads folder, shown as they happen: a downloads button joins the
+  toolbar with the first download. Its ring fills up as files download (and turns while a file's
+  size is unknown); a blue dot (done) or red dot (failed) waits there until you look. Click it for
+  each file's progress, size, speed and time left, with Cancel and Show in folder. The Downloads
+  page (Ctrl+J) shows the same, live.
+- A download carries on when you close its tab, and one the server breaks off is retried by the
+  engine (up to five times) before it is marked as failed. Two downloads of the same address get
+  two files.
 - Incognito tabs: nothing is written to disk
+- Sign-in windows work as in Chrome: "Sign in with Google", "Continue with Facebook", Apple,
+  payment and other pop-ups open as a tab linked to the page that opened them. When you're done
+  the pop-up closes itself, the page gets the result and you're back on it.
 - Restores your tabs from last time, in all your windows
 - One Feather at a time: a link or file opened from another app opens as a new tab in the
   Feather that's already running, and brings it to the front
@@ -71,8 +81,8 @@ Feather has a minimal, macOS-style look in Apple's system colors, light or dark 
 
 - **No Windows title bar.** The toolbar is the top of the window, with red, yellow and green
   buttons on the left (close, minimize, maximize). They turn grey while another app is in front.
-  Drag the toolbar to move the window, double-click it to maximize, and resize from any edge,
-  including the top. Windows' Snap layouts pop-up (shown when you hover a Windows maximize button)
+  Drag the toolbar to move the window, double-click it to maximize, right-click it for the window
+  menu, and resize from any edge, including the top. Windows' Snap layouts pop-up (shown when you hover a Windows maximize button)
   isn't available, because there is no Windows maximize button.
 - **Address bar** shows just the site's name while you browse, and the full address when you click
   into it. Reload, bookmark and mute sit inside it, and a thin bar along its bottom shows loading.
@@ -97,6 +107,11 @@ icon tile, and `feather.ico`.
   Discord, Slack, WhatsApp Web, a video call. Before a tab sleeps, Feather asks the page whether it
   has an open WebSocket, a server-sent event stream or a WebRTC call in progress. (Connections a
   page opens inside a web worker aren't seen.) They still run at the low memory target.
+- A tab that is **downloading a file** stays awake until the file is done.
+- **Sign-ins don't get stuck** either: a page that opened a sign-in pop-up stays awake while the
+  pop-up is open (up to 15 minutes), so it can take the result as soon as you finish. A tab you
+  typed into in the last 5 minutes also stays awake, so a sign-in waiting for the code or link
+  from your email or phone carries on while you look for it.
 - Those background tabs keep their timers on time: Chromium's "intensive" throttling, which
   lets a hidden page's timers run only once a minute, is off. Measured in Feather 0.1.1, it
   stretched a page's 10-second heartbeat to 60 seconds after about a minute in the background,
@@ -107,7 +122,7 @@ icon tile, and `feather.ico`.
 - The engine runs with lean switches: no spare pre-started process, no back/forward page cache,
   one process per site, no translation or casting services. (JavaScript keeps its normal memory
   settings on purpose: see *Heavy sites*.)
-- Strict tracking prevention blocks trackers and many ads, which also saves memory.
+- Tracking prevention blocks trackers and many ads, which also saves memory.
 - The leaf chip in the toolbar shows how much memory Feather is using right now.
 
 Measured on a Windows 11 PC: with one site open (rust-lang.org) the leaf chip shows about
@@ -151,17 +166,24 @@ Feather leaves that choice to Windows, so it doesn't drain the battery on every 
 - **HTTPS first**: `http://` addresses are upgraded to `https://`. If the secure version fails, or
   the site sends you back to `http://`, Feather shows a warning page first and you decide whether
   to continue. A broken security certificate is named as such.
-- **Strict tracking prevention** and **Microsoft Defender SmartScreen** (phishing and malware
-  warnings) are on by default.
+- **Tracking prevention** and **Microsoft Defender SmartScreen** (phishing and malware
+  warnings) are on by default. Tracking prevention is set to Balanced, Edge's own default. Strict
+  (in Settings) blocks more, but it also blocks the scripts behind sign-in buttons such as
+  "Continue with Facebook", which then do nothing.
 - **Websites can't reach the browser**: pages (and frames inside pages) can't open Feather's own
   pages, can't send it commands, can't open files on your computer, and can't launch apps
-  (links such as `ms-settings:`, `search-ms:` or other app protocols are blocked).
+  (links such as `ms-settings:`, `search-ms:` or other app protocols are blocked). Nor can they
+  mark parts of themselves as a title bar that drags Feather's window (the engine's support for
+  the CSS `app-region` is off).
 - **Mail and phone links** (`mailto:`, `tel:`) only work when you click them, and Feather asks
   first, showing which site asks and the full link. The link is passed on in a safe form, so it
   can't slip extra instructions to your mail app.
 - **Local files**: a file you open yourself may link to other files on your PC, never to
   network shares.
-- **Pop-ups** need a click, open as normal tabs, and are cut off from the page that opened them.
+- **Pop-ups** need a click and open as tabs. Links that open a new tab are cut off from the page
+  that opened them (as in Chrome); a pop-up window the page opened itself, such as a sign-in
+  window, stays linked to it so it can send the result back. Pop-ups can't open Feather's own
+  pages, files on your computer or apps.
 - **Full screen**: when a page goes full screen, Feather shows "*site* is now full screen. Press
   Esc to exit." so a page can't pretend to be your desktop or another app.
 - **No password saving** and no form autofill in the browser.

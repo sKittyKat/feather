@@ -152,27 +152,56 @@
 
     downloads() {
       const list = el("div", { class: "card" });
-      const clear = el("button", { class: "btn", text: "Clear list", onclick: () => {
-        send({ cmd: "downloads_clear" });
-        data.items = data.items.filter((d) => d.state === "in_progress");
-        draw();
-      } });
+      // Feather sends the new list once it is cleared.
+      const clear = el("button", { class: "btn", text: "Clear list", onclick: () => send({ cmd: "downloads_clear" }) });
       app.append(header("Downloads", "Files are saved to your Downloads folder and checked by Microsoft Defender SmartScreen. Feather never opens them for you.", clear), list);
-      const label = { in_progress: "Downloading…", done: "Completed", failed: "Failed or cancelled" };
-      function draw() {
-        list.replaceChildren();
-        if (!data.items.length) { list.append(el("div", { class: "empty", text: "No downloads" })); return; }
-        for (const d of data.items) {
-          list.append(el("div", { class: "row" },
-            letter(d.url, d.file),
-            el("div", { class: "main" },
-              el("span", { class: "name", text: d.file || "(unnamed file)" }),
-              el("span", { class: "sub", text: d.url })),
-            el("span", { class: "state" + (d.state === "failed" ? " failed" : ""), text: label[d.state] || d.state }),
-            d.state === "done" ? el("button", { class: "btn", text: "Show in folder", onclick: () => send({ cmd: "download_show", index: d.index }) }) : null));
-        }
+      // Rows are updated in place as downloads move on, so a pointer or focus on one isn't lost.
+      const rows = new Map();
+      const empty = el("div", { class: "empty", text: "No downloads" });
+      function row(d) {
+        const r = { name: el("span", { class: "name" }), sub: el("span", { class: "sub" }), bar: el("div", { class: "bar", role: "progressbar" }, el("i")), status: el("span", { class: "state" }), act: null, state: "" };
+        r.el = el("div", { class: "row" }, letter(d.url, d.file), el("div", { class: "main" }, r.name, r.bar, r.sub), r.status);
+        return r;
       }
-      draw();
+      function update(r, d) {
+        const running = d.state === "in_progress";
+        r.name.textContent = d.file || "(unnamed file)";
+        r.sub.textContent = d.url;
+        r.status.textContent = d.status;
+        r.status.className = "state" + (d.state === "failed" || d.state === "cancelled" ? " failed" : "");
+        r.bar.hidden = !running;
+        r.bar.classList.toggle("unknown", running && d.percent == null);
+        r.bar.firstChild.style.transform = running && d.percent != null ? `scaleX(${(d.percent / 100).toFixed(4)})` : "";
+        r.bar.setAttribute("aria-label", d.file);
+        if (d.percent != null) r.bar.setAttribute("aria-valuenow", String(Math.floor(d.percent)));
+        else r.bar.removeAttribute("aria-valuenow");
+        if (r.state === d.state) return;
+        r.state = d.state;
+        r.act?.remove();
+        r.act = running ? el("button", { class: "btn", text: "Cancel", onclick: () => send({ cmd: "download_cancel", id: d.id }) })
+          : d.state === "done" ? el("button", { class: "btn", text: "Show in folder", onclick: () => send({ cmd: "download_show", id: d.id }) })
+          : null;
+        if (r.act) r.el.append(r.act);
+      }
+      function draw(items) {
+        if (!items.length) { list.replaceChildren(empty); rows.clear(); return; }
+        empty.remove();
+        let prev = null;
+        const keep = new Set();
+        for (const d of items) {
+          let r = rows.get(d.id);
+          if (!r) rows.set(d.id, (r = row(d)));
+          update(r, d);
+          keep.add(d.id);
+          const at = prev ? prev.el.nextSibling : list.firstChild;
+          if (r.el !== at) list.insertBefore(r.el, at);
+          prev = r;
+        }
+        for (const [id, r] of rows) if (!keep.has(id)) { r.el.remove(); rows.delete(id); }
+      }
+      draw(data.items);
+      // Feather calls this with the new list whenever a download moves on.
+      window.featherDownloads = (items) => { if (Array.isArray(items)) draw(items); };
     },
 
     settings() {
@@ -200,14 +229,14 @@
         el("h2", { text: "Privacy and security" }),
         el("div", { class: "card" },
           toggle("https_first", "Always use secure connections", "Upgrades sites to HTTPS and warns you before loading a site that doesn't support it"),
-          choice("tracking_prevention", "Tracking prevention", "Blocks trackers and many ads (Strict blocks the most)", [["strict", "Strict"], ["balanced", "Balanced"], ["basic", "Basic"], ["off", "Off"]]),
+          choice("tracking_prevention", "Tracking prevention", "Blocks trackers and many ads. Strict blocks the most, but also breaks some sign-in buttons such as \u201cContinue with Facebook\u201d", [["strict", "Strict"], ["balanced", "Balanced"], ["basic", "Basic"], ["off", "Off"]]),
           toggle("smartscreen", "Microsoft Defender SmartScreen", "Warns about phishing sites and dangerous downloads"),
           toggle("block_popups", "Block pop-ups", "Only windows you open by clicking are allowed"),
           el("div", { class: "set" }, el("div", { class: "label" }, el("div", { text: "Clear browsing data" }), el("div", { text: "History, download list, cookies, cache and site data" })),
             el("button", { class: "btn danger", text: "Clear…", onclick: () => send({ cmd: "clear_data" }) }))),
         el("h2", { text: "Memory saver" }),
         el("div", { class: "card" },
-          toggle("suspend_background", "Put background tabs to sleep", "Tabs you haven't looked at for 20 seconds stop running and use less memory. Tabs playing music or video, or keeping a live connection such as chat or a call, stay awake"),
+          toggle("suspend_background", "Put background tabs to sleep", "Tabs you haven't looked at for 20 seconds stop running and use less memory. Tabs playing music or video, keeping a live connection such as chat or a call, or waiting for a sign-in, stay awake"),
           choice("unload_after_min", "Unload sleeping tabs after", "Frees all of a tab's memory; it reloads when you click it", [[5, "5 minutes"], [10, "10 minutes"], [30, "30 minutes"], [60, "1 hour"], [0, "Never"]], true),
           toggle("compress_on_minimize", "Compress memory when minimized", "Moves Feather's memory into Windows' compressed store while the window is minimized")),
         el("h2", { text: "Data" }),
@@ -234,11 +263,11 @@
         el("div", { class: "card" }, el("ul", { class: "points" },
           ...[
             "Every site runs in Chromium's sandbox, each site in its own process.",
-            "Strict tracking prevention blocks trackers and many ads by default.",
+            "Tracking prevention blocks trackers and many ads (Balanced by default; Strict blocks more).",
             "Microsoft Defender SmartScreen checks for phishing sites and dangerous downloads.",
             "Sites are upgraded to HTTPS; you are warned before any site without it loads.",
             "Websites cannot open Feather's own pages, local files, or apps on your computer.",
-            "Pop-ups need a click and open as normal tabs, cut off from the page that opened them.",
+            "Pop-ups need a click and open as tabs. Sign-in windows stay linked to their page so the sign-in can finish; links opening a new tab are cut off from the page.",
             "Passwords are never saved by the browser; form autofill is off.",
             "Downloads go only to your Downloads folder and are never opened automatically.",
           ].map((t) => el("li", { text: t })))),
@@ -246,7 +275,7 @@
         el("div", { class: "card" }, el("ul", { class: "points" },
           ...[
             "All tabs share one engine instead of one browser per window.",
-            "Background tabs go to sleep after 20 seconds and are unloaded after 10 minutes, unless they're playing sound or keeping a live connection, such as chat or a call.",
+            "Background tabs go to sleep after 20 seconds and are unloaded after 10 minutes, unless they're playing sound, keeping a live connection such as chat or a call, or waiting for a sign-in you started.",
             "Tabs restored from last time stay unloaded until you click them.",
             "When minimized, Feather moves its memory into Windows' compressed store.",
             "Blocking trackers and ads also cuts the memory pages use.",

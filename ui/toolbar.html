@@ -52,6 +52,17 @@
         <svg class="mark" viewBox="0 0 256 256"><path d="M228.84 17.00A159.95 159.95 0 0 1 219.90 100.62L131.06 100.62A10.08 10.08 0 0 0 131.06 120.79L210.35 120.79A159.95 159.95 0 0 1 60.13 202.00L25.13 237.00A11.52 11.52 0 0 1 8.84 220.70L50.49 179.05A228.51 228.51 0 0 1 228.84 17.00Z"/></svg>
         <span id="ram-text">–</span>
       </button>
+      <button id="dl" class="icon" hidden title="Downloads" aria-label="Downloads" aria-haspopup="dialog" aria-expanded="false" aria-controls="dl-panel">
+        <svg class="i-dl" viewBox="0 0 16 16"><path d="M8 2.5v7.6M4.9 7.1 8 10.2l3.1-3.1M3 13.3h10"/></svg>
+        <svg class="i-ring" viewBox="0 0 20 20"><circle class="track" cx="10" cy="10" r="8"/><circle class="arc" cx="10" cy="10" r="8" pathLength="100"/><path d="M10 6.2v6.6M7.7 10.6 10 12.9l2.3-2.3"/></svg>
+        <span class="dot"></span>
+      </button>
+      <div id="dl-panel" role="dialog" aria-label="Downloads" hidden>
+        <div class="box">
+          <div class="list"></div>
+          <button id="dl-all" class="foot">Show all downloads</button>
+        </div>
+      </div>
       <button id="newtab" class="icon" title="New tab (Ctrl+T)" aria-label="New tab">
         <svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>
       </button>
@@ -82,6 +93,7 @@
 <template id="t-muted"><svg viewBox="0 0 16 16"><path d="M2.5 6h2.5L8.5 3v10L5 10H2.5zM11 6l3.5 4M14.5 6 11 10"/></svg></template>
 <template id="t-incognito"><svg viewBox="0 0 16 16"><path d="M1.5 8.5h13M4 8.5l1-4.5h6l1 4.5"/><circle cx="5" cy="11.5" r="1.8"/><circle cx="11" cy="11.5" r="1.8"/><path d="M6.8 11.5h2.4"/></svg></template>
 <template id="t-moon"><svg viewBox="0 0 16 16"><path d="M12.5 10.5A5.5 5.5 0 0 1 5.5 3.5a5.5 5.5 0 1 0 7 7z"/></svg></template>
+<template id="t-folder"><svg viewBox="0 0 16 16"><path d="M2 4h4.2l1.6 1.6H14v7H2z"/></svg></template>
 <template id="t-star"><svg viewBox="0 0 16 16"><path d="M8 2.2l1.8 3.7 4 .6-2.9 2.8.7 4L8 11.4l-3.6 1.9.7-4L2.2 6.5l4-.6z"/></svg></template>
 
 <script src="toolbar.js"></script>

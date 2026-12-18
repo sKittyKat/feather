@@ -4,7 +4,7 @@
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::ProcessStatus::{K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_VM_READ};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
@@ -88,9 +88,128 @@ pub struct NavRequest {
 }
 
 pub struct PopupRequest {
+    /// Hand this to `finish_popup` with the new tab's webview (or None to refuse).
+    pub id: u64,
     pub url: String,
     pub user_initiated: bool,
     pub background: bool,
+    /// A script window (`window.open` with a size, position or name), as sign-in pop-ups are,
+    /// rather than a link opening in a new tab.
+    pub script_window: bool,
+}
+
+thread_local! {
+    /// Pop-ups waiting for their tab: the engine's request, held open until Feather has built
+    /// the tab that becomes the new window.
+    static POPUPS: std::cell::RefCell<std::collections::HashMap<u64, (ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2Deferral)>> =
+        Default::default();
+    static NEXT_POPUP: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+/// Answers a pop-up request (see `TabHooks::on_popup`). With a webview, that new tab becomes the
+/// pop-up: `window.open` gets it back, and it can talk to the page that opened it and close
+/// itself, as sign-in windows ("Sign in with Google") do. Without one, the page gets nothing, as
+/// with a blocked pop-up. The webview must be new and not yet navigated.
+pub fn finish_popup(id: u64, new: Option<&WebView>) {
+    let Some((args, deferral)) = POPUPS.with(|p| p.borrow_mut().remove(&id)) else { return };
+    unsafe {
+        if let Some(wv) = new {
+            if let Err(e) = args.SetNewWindow(&wv.webview()) {
+                eprintln!("[popup] could not hand over the new tab: {e}");
+            }
+        }
+        let _ = deferral.Complete();
+    }
+}
+
+
+pub struct DownloadRequest {
+    pub url: String,
+    /// Where the engine would save it; its file name comes from the website.
+    pub suggested: std::path::PathBuf,
+}
+
+/// A running download, and the file Feather chose for it.
+struct Tracked {
+    op: ICoreWebView2DownloadOperation,
+    path: std::path::PathBuf,
+    /// Earlier tries of it (see `starting_over`), kept until it ends: once they are let go, the
+    /// engine never says how the download ended.
+    earlier: Vec<ICoreWebView2DownloadOperation>,
+}
+
+thread_local! {
+    /// The engine's running downloads, by Feather's id.
+    static DOWNLOADS: std::cell::RefCell<std::collections::HashMap<u64, Tracked>> = Default::default();
+}
+
+fn download_op(id: u64) -> Option<ICoreWebView2DownloadOperation> {
+    DOWNLOADS.with(|d| d.borrow().get(&id).map(|t| t.op.clone()))
+}
+
+/// A download the server broke off, which the engine is starting again from the beginning (it
+/// tries up to five times). The engine asks where to save each new try, as a new download, and
+/// stops reporting on the old one: still running, nothing saved, the break as its reason.
+fn starting_over(op: &ICoreWebView2DownloadOperation) -> bool {
+    let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+    let mut why = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+    unsafe {
+        op.State(&mut state).is_ok()
+            && state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
+            && op.InterruptReason(&mut why).is_ok()
+            && why != COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE
+            && bytes_received(op) == 0
+    }
+}
+
+fn bytes_received(op: &ICoreWebView2DownloadOperation) -> u64 {
+    let mut n = 0i64;
+    unsafe {
+        let _ = op.BytesReceived(&mut n);
+    }
+    n.max(0) as u64
+}
+
+pub enum DownloadNow {
+    /// Bytes saved so far, and the file's size if the server said it.
+    Running(u64, Option<u64>),
+    /// It ended; `on_download_end` has been or is being told.
+    Ended,
+    /// The engine doesn't know it (any more), and won't say how it ended.
+    Gone,
+}
+
+/// How far a download is.
+pub fn download_now(id: u64) -> DownloadNow {
+    let Some(op) = download_op(id) else { return DownloadNow::Gone };
+    let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+    let mut total = -1i64;
+    unsafe {
+        if op.State(&mut state).is_err() {
+            return DownloadNow::Gone;
+        }
+        let _ = op.TotalBytesToReceive(&mut total);
+    }
+    if state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+        DownloadNow::Running(bytes_received(&op), u64::try_from(total).ok().filter(|t| *t > 0))
+    } else {
+        DownloadNow::Ended
+    }
+}
+
+/// Stops a running download; the engine deletes what it had saved. `on_download_end` follows.
+pub fn cancel_download(id: u64) {
+    if let Some(op) = download_op(id) {
+        unsafe {
+            let _ = op.Cancel();
+        }
+    }
+}
+
+/// Lets go of a download once Feather has noted how it ended.
+pub fn forget_download(id: u64) {
+    let op = DOWNLOADS.with(|d| d.borrow_mut().remove(&id));
+    drop(op);
 }
 
 /// Callbacks for one tab. They run on the UI thread inside engine events, so they must only
@@ -101,7 +220,16 @@ pub struct TabHooks {
     pub on_frame_navigate: Box<dyn FnMut(String) -> bool>,
     /// The address of the page shown changed (new page, or a same-page history change).
     pub on_source: Box<dyn FnMut(String)>,
-    pub on_popup: Box<dyn FnMut(PopupRequest)>,
+    /// A page asks for a new window (a pop-up, or a link that opens in a new tab). Return true to
+    /// open it: then call `finish_popup` with the request's id once its tab is built.
+    pub on_popup: Box<dyn FnMut(PopupRequest) -> bool>,
+    /// The page asked to close its tab (`window.close()` in a window opened by a script).
+    pub on_close: Box<dyn FnMut()>,
+    /// A download wants to start: return Feather's id for it and the file to save it to, or None
+    /// to refuse it.
+    pub on_download: Box<dyn FnMut(DownloadRequest) -> Option<(u64, std::path::PathBuf)>>,
+    /// A download ended: its id, "done", "failed" or "cancelled", and the bytes saved.
+    pub on_download_end: Box<dyn Fn(u64, &'static str, u64)>,
     /// Called when a navigation finishes, with its id: None on success, else the error status.
     pub on_nav_done: Box<dyn FnMut(u64, Option<i32>)>,
     pub on_shortcut: Box<dyn FnMut(&'static str) -> bool>,
@@ -192,6 +320,9 @@ pub fn attach_tab_hooks(wv: &WebView, hooks: TabHooks) {
         mut on_frame_navigate,
         mut on_source,
         mut on_popup,
+        mut on_close,
+        mut on_download,
+        on_download_end,
         mut on_nav_done,
         mut on_shortcut,
         mut on_fullscreen,
@@ -261,8 +392,14 @@ pub fn attach_tab_hooks(wv: &WebView, hooks: TabHooks) {
             &mut token,
         );
 
-        // Pop-ups and links that open a new window become tabs, without a link back to the
-        // opener page (stops "reverse tabnabbing"). wry has already marked the request handled.
+        // Pop-ups and links that open a new window become tabs. A pop-up stays linked to the
+        // page that opened it, as in Chrome: sign-in windows ("Sign in with Google", Facebook,
+        // Apple, payment pages) send their result back that way and then close. Links that open
+        // a new tab have no such link unless the site asks for one (Chromium treats
+        // target="_blank" as noopener), which stops "reverse tabnabbing". The tab is built
+        // after this event returns (building a webview inside it would deadlock the engine), so
+        // the request is held open with a deferral until `finish_popup`. wry has already marked
+        // the request handled; without a new window it is refused.
         let _ = core.add_NewWindowRequested(
             &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
@@ -271,11 +408,113 @@ pub fn attach_tab_hooks(wv: &WebView, hooks: TabHooks) {
                 let user_initiated = bool_of(|b| args.IsUserInitiated(b));
                 let down = |vk: VIRTUAL_KEY| GetKeyState(vk.0 as i32) < 0;
                 let background = down(VK_CONTROL) || down(VK_MBUTTON);
-                on_popup(PopupRequest { url, user_initiated, background });
+                let shaped = args.WindowFeatures().is_ok_and(|f| bool_of(|b| f.HasSize(b)) || bool_of(|b| f.HasPosition(b)));
+                let named = args
+                    .cast::<ICoreWebView2NewWindowRequestedEventArgs2>()
+                    .is_ok_and(|a2| !pwstr_string(|p| a2.Name(p)).is_empty());
+                let id = NEXT_POPUP.with(|n| n.replace(n.get() + 1));
+                if on_popup(PopupRequest { id, url, user_initiated, background, script_window: shaped || named }) {
+                    if let Ok(deferral) = args.GetDeferral() {
+                        POPUPS.with(|p| p.borrow_mut().insert(id, (args.clone(), deferral)));
+                    }
+                }
                 Ok(())
             })),
             &mut token,
         );
+
+        let _ = core.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                on_close();
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        // Downloads: Feather picks the file, shows the progress itself (the engine's own download
+        // pop-up stays away) and keeps the engine's download to ask how far it is or to stop it.
+        // wry's download handlers aren't used: they only tell start and end, by address, which
+        // mixes up two downloads of the same address.
+        if let Ok(w4) = core.cast::<ICoreWebView2_4>() {
+            let on_end = std::rc::Rc::new(on_download_end);
+            let _ = w4.add_DownloadStarting(
+                &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    args.SetHandled(true)?;
+                    let mut start = || -> windows::core::Result<()> {
+                        let op = args.DownloadOperation()?;
+                        let url = pwstr_string(|p| op.Uri(p));
+                        // A new try of a download the server broke off keeps its place in the list
+                        // and its file.
+                        let again = DOWNLOADS.with(|d| {
+                            d.borrow()
+                                .iter()
+                                .find(|(_, t)| starting_over(&t.op) && pwstr_string(|p| t.op.Uri(p)) == url)
+                                .map(|(id, t)| (*id, t.path.clone()))
+                        });
+                        let (id, path) = match again {
+                            Some(again) => again,
+                            None => {
+                                let suggested = pwstr_string(|p| args.ResultFilePath(p)).into();
+                                let Some(new) = on_download(DownloadRequest { url, suggested }) else {
+                                    return args.SetCancel(true);
+                                };
+                                new
+                            }
+                        };
+                        let ended = on_end.clone();
+                        let this_try = op.as_raw() as usize;
+                        let mut token = 0i64;
+                        let set_up = args.SetResultFilePath(&HSTRING::from(path.as_os_str())).and_then(|_| {
+                            op.add_StateChanged(
+                                &StateChangedEventHandler::create(Box::new(move |op, _| {
+                                    let Some(op) = op else { return Ok(()) };
+                                    let latest = DOWNLOADS.with(|d| d.borrow().get(&id).is_some_and(|t| t.op.as_raw() as usize == this_try));
+                                    if !latest {
+                                        return Ok(()); // an earlier try, or a download already noted
+                                    }
+                                    let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                                    op.State(&mut state)?;
+                                    let end = if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+                                        "done"
+                                    } else if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+                                        let mut why = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+                                        let _ = op.InterruptReason(&mut why);
+                                        if why == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED { "cancelled" } else { "failed" }
+                                    } else {
+                                        return Ok(());
+                                    };
+                                    // Kept until Feather has noted the end (see `forget_download`), so a
+                                    // progress check meanwhile sees it ended rather than gone.
+                                    ended(id, end, bytes_received(&op));
+                                    Ok(())
+                                })),
+                                &mut token,
+                            )
+                        });
+                        if set_up.is_ok() {
+                            DOWNLOADS.with(|d| {
+                                let mut d = d.borrow_mut();
+                                let mut earlier = Vec::new();
+                                if let Some(before) = d.remove(&id) {
+                                    earlier = before.earlier;
+                                    earlier.push(before.op);
+                                }
+                                d.insert(id, Tracked { op, path, earlier });
+                            });
+                        } else {
+                            on_end(id, "failed", 0);
+                        }
+                        set_up
+                    };
+                    if start().is_err() {
+                        args.SetCancel(true)?; // never saved anywhere but where Feather said
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
 
         let _ = core.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
@@ -591,7 +830,7 @@ pub fn focus_on_frame(owner: isize) -> bool {
 /// so nothing would show, and every key typed afterwards would be swallowed until Esc or a click.
 /// The main window ignores that; Alt+Space still opens the window menu.
 pub fn ignore_lone_alt(hwnd: isize) {
-    use windows::Win32::Foundation::{LRESULT, WPARAM};
+    use windows::Win32::Foundation::LRESULT;
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_SYSCOMMAND};
     unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
@@ -615,13 +854,80 @@ pub fn round_corners(hwnd: isize) {
     }
 }
 
-/// Lets the toolbar mark parts of itself as the window's title bar with the CSS `app-region: drag`:
-/// dragging them moves the window, double-clicking maximizes it and right-clicking opens the window
-/// menu, all handled by Windows. Only used for Feather's own toolbar, never for web pages.
-pub fn enable_drag_regions(wv: &WebView) {
+/// Turns off the engine's support for the CSS `app-region`, which wry turns on for every view. In a
+/// web page it would let a site make part of itself move Feather's window. In the toolbar, which
+/// moves the window itself (see toolbar.js), the engine would add a window for each piece of the
+/// title-bar area and re-place them all every time the toolbar changes; that can feed on itself and
+/// keep Feather too busy to respond (it did while the downloads panel showed progress).
+pub fn ignore_app_region(wv: &WebView) {
     unsafe {
         if let Ok(s9) = wv.webview().Settings().and_then(|s| s.cast::<ICoreWebView2Settings9>()) {
-            let _ = s9.SetIsNonClientRegionSupportEnabled(true);
+            let _ = s9.SetIsNonClientRegionSupportEnabled(false);
+        }
+    }
+}
+
+/// Where a press on the window's own frame took hold of it.
+pub enum Grab {
+    /// The title bar: the window moves.
+    Move,
+    Top,
+    TopLeft,
+    TopRight,
+}
+
+/// Hands a press on the window's frame to the system, which then moves or resizes the window
+/// until the mouse button is let go (with snapping to screen edges), as with a real title bar.
+/// Only while the button is still down: the request comes from a page, a moment later, and a
+/// move started with the button already up would never end. tao's `drag_window` doesn't check,
+/// and then ignores every later drag of that window.
+pub fn grab(owner: isize, how: Grab) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, PostMessageW, HTCAPTION, HTTOP, HTTOPLEFT, HTTOPRIGHT, SM_SWAPBUTTON, WM_NCLBUTTONDOWN,
+    };
+    let hit = match how {
+        Grab::Move => HTCAPTION,
+        Grab::Top => HTTOP,
+        Grab::TopLeft => HTTOPLEFT,
+        Grab::TopRight => HTTOPRIGHT,
+    };
+    unsafe {
+        // The main button is the right one when the buttons are swapped.
+        let main = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        if GetAsyncKeyState(main.0 as i32) >= 0 {
+            return; // let go already
+        }
+        let mut at = POINT::default();
+        let _ = GetCursorPos(&mut at);
+        let _ = ReleaseCapture(); // the page holds the mouse while the button is down
+        let at = (at.x as u16 as u32 | (at.y as u16 as u32) << 16) as isize;
+        let _ = PostMessageW(Some(HWND(owner as _)), WM_NCLBUTTONDOWN, WPARAM(hit as usize), LPARAM(at));
+    }
+}
+
+/// Opens the window menu (Restore, Move, Size, Minimize, Maximize, Close) at the pointer, as a
+/// right-click on a title bar does.
+pub fn window_menu(owner: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnableMenuItem, GetSystemMenu, IsZoomed, PostMessageW, TrackPopupMenu, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED,
+        SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_SYSCOMMAND,
+    };
+    let hwnd = HWND(owner as _);
+    unsafe {
+        let menu = GetSystemMenu(hwnd, false);
+        if menu.is_invalid() {
+            return;
+        }
+        let zoomed = IsZoomed(hwnd).as_bool();
+        for (item, on) in [(SC_RESTORE, zoomed), (SC_MOVE, !zoomed), (SC_SIZE, !zoomed), (SC_MINIMIZE, true), (SC_MAXIMIZE, !zoomed), (SC_CLOSE, true)] {
+            let _ = EnableMenuItem(menu, item, MF_BYCOMMAND | if on { MF_ENABLED } else { MF_GRAYED });
+        }
+        let mut at = POINT::default();
+        let _ = GetCursorPos(&mut at);
+        let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, None, hwnd, None).0;
+        if chosen != 0 {
+            let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(chosen as usize), LPARAM(0));
         }
     }
 }

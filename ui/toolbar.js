@@ -299,7 +299,134 @@
     }
   }
 
-  // ---------- room below the toolbar for suggestions and notes ----------
+  // ---------- downloads ----------
+  // The button shows up with the first download of this run. While files download it is a ring
+  // that fills up; when one ends while the panel is closed, a dot says so until you look.
+  const dl = $("dl");
+  const dlPanel = $("dl-panel");
+  const dlBox = dlPanel.firstElementChild;
+  const dlList = dlPanel.querySelector(".list");
+  const dlRows = new Map();
+  let downloads = [];
+  let dlNews = ""; // "", "done" or "failed"
+
+  function renderDownloads(items) {
+    for (const d of items) {
+      const before = downloads.find((o) => o.id === d.id);
+      if (before && before.state === "in_progress" && d.state !== "in_progress" && dlPanel.hidden) {
+        dlNews = d.state === "done" && dlNews !== "failed" ? "done" : "failed";
+      }
+    }
+    downloads = items;
+    dl.hidden = !items.length;
+    if (!items.length && !dlPanel.hidden) closeDownloads(false);
+    const running = items.filter((d) => d.state === "in_progress");
+    const known = running.length > 0 && running.every((d) => d.percent != null);
+    const percent = known ? running.reduce((sum, d) => sum + d.percent, 0) / running.length : 0;
+    dl.classList.toggle("running", running.length > 0);
+    dl.classList.toggle("unknown", running.length > 0 && !known);
+    dl.querySelector(".arc").style.strokeDashoffset = String(100 - percent);
+    dl.classList.toggle("new", dlNews === "done");
+    dl.classList.toggle("failed", dlNews === "failed");
+    let label = "Downloads";
+    if (running.length) {
+      label = `Downloading ${running.length === 1 ? running[0].file : running.length + " files"}` + (known ? `, ${Math.floor(percent)}%` : "");
+    } else if (dlNews === "failed") {
+      label = "Downloads: one didn't finish";
+    } else if (dlNews === "done") {
+      label = "Downloads: finished";
+    }
+    dl.title = label;
+    dl.setAttribute("aria-label", label);
+    if (!dlPanel.hidden) drawDownloads();
+  }
+
+  function downloadRow(d) {
+    const r = { el: el("div", "dl-row"), name: el("span", "name"), bar: el("div", "bar"), sub: el("span", "sub"), act: null, state: "" };
+    const ic = el("span", "ic");
+    ic.append(icon("file"));
+    r.bar.append(el("i"));
+    const main = el("div", "main");
+    main.append(r.name, r.bar, r.sub);
+    r.el.append(ic, main);
+    return r;
+  }
+
+  function updateRow(r, d) {
+    r.el.dataset.state = d.state;
+    r.name.textContent = d.file || "(unnamed file)";
+    r.name.title = d.file;
+    r.sub.textContent = d.status;
+    const running = d.state === "in_progress";
+    r.bar.hidden = !running;
+    r.bar.classList.toggle("unknown", running && d.percent == null);
+    r.bar.firstChild.style.transform = running && d.percent != null ? `scaleX(${(d.percent / 100).toFixed(4)})` : "";
+    r.bar.setAttribute("role", "progressbar");
+    r.bar.setAttribute("aria-label", d.file);
+    if (d.percent != null) r.bar.setAttribute("aria-valuenow", String(Math.floor(d.percent)));
+    else r.bar.removeAttribute("aria-valuenow");
+    if (r.state === d.state) return;
+    r.state = d.state;
+    r.act?.remove();
+    r.act = null;
+    if (running || d.state === "done") {
+      const b = el("button", "icon small act");
+      const what = running ? "Cancel download" : "Show in folder";
+      b.title = what;
+      b.setAttribute("aria-label", `${what}: ${d.file}`);
+      b.append(icon(running ? "close" : "folder"));
+      b.addEventListener("click", () => send({ cmd: running ? "download_cancel" : "download_show", id: d.id }));
+      r.act = b;
+      r.el.append(b);
+    }
+  }
+
+  // Rows are updated in place, so a pointer or keyboard focus on one isn't lost every half second.
+  function drawDownloads() {
+    let prev = null;
+    const keep = new Set();
+    for (const d of downloads) {
+      let r = dlRows.get(d.id);
+      if (!r) dlRows.set(d.id, (r = downloadRow(d)));
+      updateRow(r, d);
+      keep.add(d.id);
+      const at = prev ? prev.el.nextSibling : dlList.firstChild;
+      if (r.el !== at) dlList.insertBefore(r.el, at);
+      prev = r;
+    }
+    for (const [id, r] of dlRows) {
+      if (!keep.has(id)) { r.el.remove(); dlRows.delete(id); }
+    }
+    syncExtra();
+  }
+
+  function openDownloads() {
+    hideDropdown();
+    dlNews = "";
+    dlPanel.hidden = false;
+    document.documentElement.classList.add("see-through");
+    dl.setAttribute("aria-expanded", "true");
+    // Under the button, its right edge lined up with the button's.
+    const right = dl.getBoundingClientRect().right;
+    dlBox.style.marginLeft = Math.max(4, Math.min(right - dlBox.offsetWidth, innerWidth - dlBox.offsetWidth - 4)) + "px";
+    renderDownloads(downloads);
+  }
+
+  function closeDownloads(refocus) {
+    if (dlPanel.hidden) return;
+    dlPanel.hidden = true;
+    document.documentElement.classList.remove("see-through");
+    dl.setAttribute("aria-expanded", "false");
+    if (refocus) dl.focus();
+    syncExtra();
+  }
+
+  dl.addEventListener("click", () => (dlPanel.hidden ? openDownloads() : closeDownloads(false)));
+  $("dl-all").addEventListener("click", () => { closeDownloads(false); run("downloads"); });
+  dlPanel.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeDownloads(true); } });
+  document.addEventListener("pointerdown", (e) => { if (!dlPanel.hidden && !dlBox.contains(e.target) && !dl.contains(e.target)) closeDownloads(false); });
+
+  // ---------- room below the toolbar for suggestions, the downloads panel and notes ----------
   // Rust makes this view taller by the height asked for here, over the top of the page.
   function syncExtra(force) {
     let top = $("chrome").getBoundingClientRect().bottom;
@@ -307,6 +434,10 @@
     if (!dropdown.hidden) {
       dropdown.style.top = top + "px";
       extra += dropdown.offsetHeight;
+    }
+    if (!dlPanel.hidden) {
+      dlPanel.style.top = (top + extra) + "px";
+      extra += dlPanel.offsetHeight;
     }
     if (!toast.hidden) {
       toast.style.top = (top + extra) + "px";
@@ -323,6 +454,26 @@
   $("w-close").addEventListener("click", () => win("close"));
   $("w-min").addEventListener("click", () => win("minimize"));
   $("w-zoom").addEventListener("click", () => win("zoom"));
+  // Empty space in the tab strip, toolbar and bookmarks bar is the title bar (--region in the CSS).
+  // The window moves once a press there starts to move, so a double-click still reaches here.
+  const titleBar = (e) => e.target instanceof Element && getComputedStyle(e.target).getPropertyValue("--region").trim() === "drag";
+  let press = null;
+  document.addEventListener("mousedown", (e) => {
+    press = null;
+    if (e.button !== 0 || !titleBar(e)) return;
+    e.preventDefault(); // like a title bar: no focus change, no text selection
+    if (e.detail === 2) win("zoom");
+    else press = { x: e.screenX, y: e.screenY };
+  });
+  document.addEventListener("mousemove", (e) => {
+    if (!press) return;
+    if (!(e.buttons & 1)) press = null;
+    else if (Math.abs(e.screenX - press.x) > 2 || Math.abs(e.screenY - press.y) > 2) {
+      press = null;
+      win("move");
+    }
+  });
+  document.addEventListener("mouseup", () => { press = null; });
   // The toolbar covers the window's top edge; dragging there resizes the window.
   for (const g of $("grip").children) {
     g.addEventListener("mousedown", (e) => { if (e.button === 0) { e.preventDefault(); win("resize", g.dataset.dir); } });
@@ -388,9 +539,11 @@
     showAddress();
   });
   // Clicking into the page moves focus to another web view, which blurs this window but not the
-  // input. Close the suggestions, and let go of the address bar unless the user typed in it.
+  // input. Close the suggestions and the downloads panel, and let go of the address bar unless
+  // the user typed in it.
   window.addEventListener("blur", () => {
     hideDropdown();
+    closeDownloads(false);
     if (document.activeElement === address && !editing) address.blur();
   });
   address.addEventListener("input", () => {
@@ -479,7 +632,11 @@
     if (cmd === "focus_address") { e.preventDefault(); address.focus(); address.select(); return; }
     if (cmd) { e.preventDefault(); run(cmd); }
   });
-  document.addEventListener("contextmenu", (e) => { if (e.target !== address) e.preventDefault(); });
+  document.addEventListener("contextmenu", (e) => {
+    if (e.target === address) return;
+    e.preventDefault();
+    if (titleBar(e)) win("menu");
+  });
 
   // ---------- API used by Rust ----------
   window.feather = Object.freeze({
@@ -491,6 +648,9 @@
       for (const s of list) items.push({ kind: s.kind, title: s.title || s.url, url: s.url });
       showDropdown(items.slice(0, 7));
     },
+    downloads: (items) => renderDownloads(Array.isArray(items) ? items : []),
+    // A download started or ended: the panel, when open, already shows it.
+    downloadToast: (msg) => { if (dlPanel.hidden) window.feather.toast(msg); },
     toast: (msg) => {
       toast.textContent = msg;
       toast.hidden = false;
