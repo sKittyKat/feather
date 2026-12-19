@@ -127,15 +127,27 @@ pub fn is_local_host(host: &str) -> bool {
     host == "localhost" || host.ends_with(".localhost") || host == "127.0.0.1" || host == "[::1]"
 }
 
-pub fn search_url(engine: &str, query: &str) -> String {
+/// The address that searches `engine` for `query`. `safe` is the SafeSearch choice from Settings:
+/// "off", "moderate" or "strict" goes along in the engine's own parameter, anything else leaves
+/// it to the engine's own setting. An engine can still overrule it: Google keeps SafeSearch locked
+/// where local law requires it, and Bing until you confirm your age with it. Google has no
+/// parameter for its middle setting (blur), so Moderate leaves Google as it is.
+pub fn search_url(engine: &str, safe: &str, query: &str) -> String {
     let q = encode_query(query);
-    match engine {
-        "google" => format!("https://www.google.com/search?q={q}"),
-        "bing" => format!("https://www.bing.com/search?q={q}"),
-        "brave" => format!("https://search.brave.com/search?q={q}"),
-        "startpage" => format!("https://www.startpage.com/do/search?q={q}"),
-        _ => format!("https://duckduckgo.com/?q={q}"),
-    }
+    let pick = |off, moderate, strict| match safe {
+        "off" => off,
+        "moderate" => moderate,
+        "strict" => strict,
+        _ => "",
+    };
+    let (base, safe_param) = match engine {
+        "google" => ("https://www.google.com/search?q=", pick("&safe=off", "", "&safe=active")),
+        "bing" => ("https://www.bing.com/search?q=", pick("&adlt=off", "&adlt=moderate", "&adlt=strict")),
+        "brave" => ("https://search.brave.com/search?q=", pick("&safesearch=off", "&safesearch=moderate", "&safesearch=strict")),
+        "startpage" => ("https://www.startpage.com/do/search?q=", pick("&qadf=none", "&qadf=moderate", "&qadf=heavy")),
+        _ => ("https://duckduckgo.com/?q=", pick("&kp=-2", "&kp=-1", "&kp=1")),
+    };
+    format!("{base}{q}{safe_param}")
 }
 
 pub fn encode_query(s: &str) -> String {
@@ -153,7 +165,7 @@ pub fn encode_query(s: &str) -> String {
 /// Turns whatever was typed in the address bar into a URL to load.
 /// Anything that is not a web address becomes a search, so typed `javascript:`,
 /// `data:` or `file:` text can never run or open anything.
-pub fn resolve_input(text: &str, engine: &str) -> Option<String> {
+pub fn resolve_input(text: &str, engine: &str, safe: &str) -> Option<String> {
     let t = text.trim();
     if t.is_empty() {
         return None;
@@ -165,7 +177,7 @@ pub fn resolve_input(text: &str, engine: &str) -> Option<String> {
     let lower = t.to_ascii_lowercase();
     if lower.starts_with("https://") || lower.starts_with("http://") {
         if t.contains(char::is_whitespace) || host_of(t).is_none() {
-            return Some(search_url(engine, t));
+            return Some(search_url(engine, safe, t));
         }
         return Some(t.to_string());
     }
@@ -187,7 +199,7 @@ pub fn resolve_input(text: &str, engine: &str) -> Option<String> {
         let scheme = if is_local_host(&host_only.to_ascii_lowercase()) { "http" } else { "https" };
         return Some(format!("{scheme}://{t}"));
     }
-    Some(search_url(engine, t))
+    Some(search_url(engine, safe, t))
 }
 
 fn looks_like_address(t: &str) -> bool {
@@ -400,17 +412,32 @@ mod tests {
 
     #[test]
     fn typed_input() {
-        assert_eq!(resolve_input("example.com", "duckduckgo").unwrap(), "https://example.com");
-        assert_eq!(resolve_input("localhost:3000", "duckduckgo").unwrap(), "http://localhost:3000");
-        assert_eq!(resolve_input("192.168.1.1", "duckduckgo").unwrap(), "https://192.168.1.1");
-        assert!(resolve_input("rust language", "duckduckgo").unwrap().starts_with("https://duckduckgo.com/?q=rust+language"));
-        assert!(resolve_input("javascript:alert(1)", "duckduckgo").unwrap().starts_with("https://duckduckgo.com/"));
-        assert!(resolve_input("data:text/html,hi", "duckduckgo").unwrap().starts_with("https://duckduckgo.com/"));
-        assert_eq!(resolve_input("file:///C:/x.html", "duckduckgo").unwrap(), "file:///C:/x.html");
-        assert_eq!(resolve_input(r"C:\docs\a.pdf", "duckduckgo").unwrap(), "file:///C:/docs/a.pdf");
-        assert_eq!(resolve_input("feather://history", "google").unwrap(), internal("history"));
-        assert_eq!(resolve_input("feather://insecure", "google").unwrap(), newtab());
-        assert_eq!(resolve_input("feather://nope", "google").unwrap(), newtab());
+        assert_eq!(resolve_input("example.com", "duckduckgo", "engine").unwrap(), "https://example.com");
+        assert_eq!(resolve_input("localhost:3000", "duckduckgo", "engine").unwrap(), "http://localhost:3000");
+        assert_eq!(resolve_input("192.168.1.1", "duckduckgo", "engine").unwrap(), "https://192.168.1.1");
+        assert!(resolve_input("rust language", "duckduckgo", "engine").unwrap().starts_with("https://duckduckgo.com/?q=rust+language"));
+        assert!(resolve_input("javascript:alert(1)", "duckduckgo", "engine").unwrap().starts_with("https://duckduckgo.com/"));
+        assert!(resolve_input("data:text/html,hi", "duckduckgo", "engine").unwrap().starts_with("https://duckduckgo.com/"));
+        assert_eq!(resolve_input("file:///C:/x.html", "duckduckgo", "engine").unwrap(), "file:///C:/x.html");
+        assert_eq!(resolve_input(r"C:\docs\a.pdf", "duckduckgo", "engine").unwrap(), "file:///C:/docs/a.pdf");
+        assert_eq!(resolve_input("feather://history", "google", "engine").unwrap(), internal("history"));
+        assert_eq!(resolve_input("feather://insecure", "google", "engine").unwrap(), newtab());
+        assert_eq!(resolve_input("feather://nope", "google", "engine").unwrap(), newtab());
+    }
+
+    #[test]
+    fn safe_search_goes_with_every_search() {
+        assert_eq!(search_url("duckduckgo", "off", "a b"), "https://duckduckgo.com/?q=a+b&kp=-2");
+        assert_eq!(search_url("duckduckgo", "strict", "a"), "https://duckduckgo.com/?q=a&kp=1");
+        assert_eq!(search_url("brave", "off", "a"), "https://search.brave.com/search?q=a&safesearch=off");
+        assert_eq!(search_url("startpage", "moderate", "a"), "https://www.startpage.com/do/search?q=a&qadf=moderate");
+        assert_eq!(search_url("bing", "strict", "a"), "https://www.bing.com/search?q=a&adlt=strict");
+        assert_eq!(search_url("google", "off", "a"), "https://www.google.com/search?q=a&safe=off");
+        assert_eq!(search_url("google", "moderate", "a"), "https://www.google.com/search?q=a");
+        assert_eq!(search_url("duckduckgo", "engine", "a"), "https://duckduckgo.com/?q=a");
+        assert_eq!(resolve_input("cats", "brave", "off").unwrap(), "https://search.brave.com/search?q=cats&safesearch=off");
+        // Addresses are left alone, only searches get it.
+        assert_eq!(resolve_input("example.com/?q=1", "duckduckgo", "off").unwrap(), "https://example.com/?q=1");
     }
 
     #[test]

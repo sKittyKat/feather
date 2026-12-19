@@ -53,6 +53,11 @@ You can also skip Setup and run `feather.exe` directly from any folder of its ow
   them back together
 - Address bar: type a web address or a search; suggestions from history and bookmarks
 - Search engine of your choice: DuckDuckGo (default), Google, Bing, Brave or Startpage
+- SafeSearch setting (Off, Moderate or Strict), sent along with every search you type in the
+  address bar, so it also holds in incognito tabs and after you clear cookies. DuckDuckGo, Brave
+  and Startpage follow it. Google and Bing can overrule it: Google keeps SafeSearch locked where
+  local law requires it, and Bing until you confirm your age with Bing. Left at "Search engine's
+  setting", nothing is added and the engine's own setting applies.
 - New tab page with your most visited sites
 - Bookmarks (star button, Ctrl+D) with a bookmarks bar and a bookmarks page
 - History page with search, per-day groups and delete

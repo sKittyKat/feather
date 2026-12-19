@@ -21,6 +21,9 @@ pub const MAX_URL: usize = 4096;
 #[serde(default)]
 pub struct Settings {
     pub search_engine: String,
+    /// SafeSearch asked of the search engine with every search: "engine" (leave it to the
+    /// engine's own setting), "off", "moderate" or "strict". See nav::search_url.
+    pub safe_search: String,
     pub restore_session: bool,
     pub show_bookmarks_bar: bool,
     pub https_first: bool,
@@ -36,6 +39,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             search_engine: "duckduckgo".into(),
+            safe_search: "engine".into(),
             restore_session: true,
             show_bookmarks_bar: true,
             https_first: true,

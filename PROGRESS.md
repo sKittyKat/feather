@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-18 20:05 · 81 completed · 1 in progress · 0 not started
+Updated 2026-12-20 02:42 · 84 completed · 2 in progress · 0 not started
 
 ## To do
 
@@ -156,3 +156,12 @@ Updated 2026-12-18 20:05 · 81 completed · 1 in progress · 0 not started
 | 80 | Download status indicator in the toolbar, with live progress | Completed | 2026-12-18 13:59 |
 | 81 | Fix: Feather froze for 15-30 s while the downloads panel showed progress (engine drag areas turned off; Feather moves the window itself) | Completed | 2026-12-18 13:59 |
 | 82 | Release the downloads indicator as 0.1.4 and update your Feather | Completed | 2026-12-18 20:05 |
+
+## Search
+
+| # | Task | Status | Completed |
+|---|------|--------|-----------|
+| 83 | Find out why SafeSearch is locked (Google locks it by region; not the provider's DNS) | Completed | 2026-12-19 04:58 |
+| 84 | SafeSearch setting sent with every search (DuckDuckGo, Brave and Startpage follow it) | Completed | 2026-12-19 05:05 |
+| 85 | Version 0.1.5 with the SafeSearch setting, installed on your PC (not released on GitHub) | Completed | 2026-12-19 05:07 |
+| 86 | Release 0.1.5 on GitHub | In Progress |  |

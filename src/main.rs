@@ -2063,8 +2063,8 @@ impl App {
                 }
             }
             UiMsg::Navigate { text } => {
-                let engine_name = self.store.lock().unwrap().settings.search_engine.clone();
-                if let Some(url) = nav::resolve_input(&text, &engine_name) {
+                let (engine_name, safe) = self.search_prefs();
+                if let Some(url) = nav::resolve_input(&text, &engine_name, &safe) {
                     let a = self.wins[wi].active;
                     self.load_in(wi, a, &url);
                     if let Some(wv) = self.wins[wi].active_wv() {
@@ -2175,8 +2175,8 @@ impl App {
         }
         match (page.as_str(), msg) {
             ("newtab", PageMsg::Navigate { text }) => {
-                let engine_name = self.store.lock().unwrap().settings.search_engine.clone();
-                if let Some(url) = nav::resolve_input(&text, &engine_name) {
+                let (engine_name, safe) = self.search_prefs();
+                if let Some(url) = nav::resolve_input(&text, &engine_name, &safe) {
                     self.load_in(wi, i, &url);
                 }
             }
@@ -2222,6 +2222,12 @@ impl App {
         }
     }
 
+    /// The search engine and SafeSearch choice from Settings, for searches typed by the user.
+    fn search_prefs(&self) -> (String, String) {
+        let s = &self.store.lock().unwrap().settings;
+        (s.search_engine.clone(), s.safe_search.clone())
+    }
+
     fn apply_setting(&mut self, key: &str, value: &serde_json::Value) {
         let mut s = self.store.lock().unwrap();
         let st = &mut s.settings;
@@ -2229,6 +2235,7 @@ impl App {
         let as_str = value.as_str().unwrap_or("");
         match key {
             "search_engine" if ["duckduckgo", "google", "bing", "brave", "startpage"].contains(&as_str) => st.search_engine = as_str.into(),
+            "safe_search" if ["engine", "off", "moderate", "strict"].contains(&as_str) => st.safe_search = as_str.into(),
             "tracking_prevention" if ["off", "basic", "balanced", "strict"].contains(&as_str) => st.tracking_prevention = as_str.into(),
             "unload_after_min" => match value.as_u64() {
                 Some(m @ (0 | 5 | 10 | 30 | 60)) => st.unload_after_min = m as u32,
@@ -2448,12 +2455,12 @@ impl App {
     /// Opens each link in a new tab, checked like text typed into the address bar, then brings the
     /// window forward. Used for the links Feather starts with and for those another copy hands over.
     fn open_links(&mut self, wi: usize, links: Vec<String>) {
-        let engine_name = self.store.lock().unwrap().settings.search_engine.clone();
+        let (engine_name, safe) = self.search_prefs();
         for link in links {
             if link.len() > store::MAX_URL {
                 continue;
             }
-            if let Some(url) = nav::resolve_input(&link, &engine_name) {
+            if let Some(url) = nav::resolve_input(&link, &engine_name, &safe) {
                 self.new_tab(wi, Some(url), false, false, false);
             }
         }

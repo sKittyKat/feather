@@ -224,6 +224,7 @@
         el("h2", { text: "Search and startup" }),
         el("div", { class: "card" },
           choice("search_engine", "Search engine", "Used when you type words in the address bar", [["duckduckgo", "DuckDuckGo (private)"], ["startpage", "Startpage (private)"], ["brave", "Brave Search"], ["google", "Google"], ["bing", "Bing"]]),
+          choice("safe_search", "SafeSearch", "Sent with every search from the address bar, so it holds in incognito tabs and after clearing cookies. Google can keep it on where local law requires it, and Bing until you confirm your age", [["engine", "Search engine\u2019s setting"], ["off", "Off"], ["moderate", "Moderate"], ["strict", "Strict"]]),
           toggle("restore_session", "Reopen tabs from last time", "Restored tabs stay unloaded until you click them"),
           toggle("show_bookmarks_bar", "Show bookmarks bar", "Ctrl+Shift+B")),
         el("h2", { text: "Privacy and security" }),
