@@ -93,6 +93,7 @@ fn page_data(page: &str, store: &SharedStore) -> serde_json::Value {
     match page {
         "newtab" => json!({
             "engine": s.settings.search_engine,
+            "block_ads": s.settings.block_ads,
             "bookmarks": s.bookmarks.iter().rev().take(10).map(|b| json!({"title": b.title, "url": b.url})).collect::<Vec<_>>(),
             "top": s.top_sites(8).iter().map(|h| json!({"title": h.title, "url": h.url})).collect::<Vec<_>>(),
         }),

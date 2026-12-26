@@ -7,6 +7,7 @@
 //! the toolbar page (it is not in PAGES), and each webview has its own command handler.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const INTERNAL: &str = "https://feather.internal/";
@@ -243,6 +244,26 @@ pub struct TabGate {
     pub current: Mutex<String>,
     /// The http address Feather just switched to https, while that attempt is fresh.
     pub upgrade: Mutex<Option<Upgrade>>,
+    /// The page on its way: what it loads can come before `current` says so.
+    pub next: Mutex<String>,
+    /// The last address Feather itself loaded here (typed, a bookmark), not a page's doing.
+    pub asked: Mutex<String>,
+    /// What the last click in the page landed on (see ads::popup_is_ad).
+    pub click: Mutex<Option<crate::ads::Click>>,
+    /// A page opened this tab, and nobody has clicked in it yet.
+    pub opened_by_page: AtomicBool,
+    /// The engine's name for the ad blocker's page script in this tab.
+    pub ad_script: Mutex<Option<String>>,
+}
+
+impl TabGate {
+    /// A website's message: the ad blocker's page script reporting a click, or nothing of ours.
+    pub fn clicked(&self, msg: &str) {
+        if let Some(report) = msg.strip_prefix(crate::engine::live_key()) {
+            *self.click.lock().unwrap() = crate::ads::Click::parse(report);
+            self.opened_by_page.store(false, Ordering::Relaxed);
+        }
+    }
 }
 
 pub struct Upgrade {

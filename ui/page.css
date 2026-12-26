@@ -103,8 +103,30 @@ button.x svg { width: 13px; height: 13px; }
 .letter { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; font-weight: 600; font-size: 13px; flex: none; }
 .license { padding: 14px 16px; white-space: pre-wrap; font-size: 12.5px; line-height: 1.55; color: var(--muted); user-select: text; }
 .empty { padding: 44px 16px; text-align: center; color: var(--muted); }
-.state { font-size: 12.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.state.failed { color: var(--danger); }
+/* A download: the row is one button that opens the file, with a button of its own beside it. */
+.row.dl { gap: 8px; padding: 0 12px 0 0; }
+.row.dl .open {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px;
+  padding: 10px 4px 10px 16px; border: 0; background: transparent; text-align: left;
+}
+.row.dl .open:not(:disabled) { cursor: pointer; }
+.row.dl .open:not(:disabled):hover .name { color: var(--accent); }
+.row.dl .open:focus-visible { outline-offset: -3px; border-radius: 10px; }
+.row.dl .sub { font-variant-numeric: tabular-nums; }
+.row.dl .ic {
+  display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; flex: none;
+  color: var(--tint, var(--muted)); background: color-mix(in srgb, var(--tint, var(--muted)) 15%, transparent);
+}
+.row.dl .ic svg { width: 18px; height: 18px; }
+[data-kind="image"] { --tint: #30b14e; }
+[data-kind="video"] { --tint: #bf5af2; }
+[data-kind="audio"] { --tint: #ff375f; }
+[data-kind="archive"] { --tint: #ff9f0a; }
+[data-kind="document"] { --tint: #0a84ff; }
+.row.dl[data-state="failed"] .status { color: var(--danger); }
+.row.dl:is([data-state="failed"], [data-state="cancelled"], [data-state="gone"]) .name { color: var(--muted); }
+.row.dl[data-state="gone"] .name { text-decoration: line-through; }
+.row.dl[data-state="gone"] .ic { filter: grayscale(1); opacity: .6; }
 .row .main .bar { margin: 4px 0 3px; max-width: 360px; }
 .bar { position: relative; height: 4px; border-radius: 2px; background: var(--fill); overflow: hidden; }
 /* Moved by transform only, so the animation needs no layout on every frame. */

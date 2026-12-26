@@ -30,6 +30,9 @@ pub struct Settings {
     pub tracking_prevention: String,
     pub smartscreen: bool,
     pub block_popups: bool,
+    pub block_ads: bool,
+    /// Sites where you allowed ads (see ads::site_key).
+    pub ads_allowed: Vec<String>,
     pub suspend_background: bool,
     pub unload_after_min: u32,
     pub compress_on_minimize: bool,
@@ -48,6 +51,8 @@ impl Default for Settings {
             tracking_prevention: "balanced".into(),
             smartscreen: true,
             block_popups: true,
+            block_ads: true,
+            ads_allowed: Vec::new(),
             suspend_background: true,
             unload_after_min: 10,
             compress_on_minimize: true,
@@ -141,14 +146,40 @@ impl Download {
         }
     }
 
+    fn extension(&self) -> String {
+        Path::new(&self.path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+    }
+
+    /// The sort of file it is, for its icon.
+    fn kind(&self) -> &'static str {
+        match self.extension().as_str() {
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp" | "svg" | "heic" | "ico" | "tif" | "tiff" => "image",
+            "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "wmv" => "video",
+            "mp3" | "wav" | "flac" | "m4a" | "ogg" | "aac" | "opus" | "wma" => "audio",
+            "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "bz2" | "zst" | "iso" | "img" => "archive",
+            "pdf" | "doc" | "docx" | "odt" | "rtf" | "txt" | "md" | "xls" | "xlsx" | "ods" | "csv" | "ppt" | "pptx" | "odp" | "epub" => "document",
+            _ if crate::runs_code(Path::new(&self.path)) => "program",
+            _ => "file",
+        }
+    }
+
+    /// Finished, but the file isn't where it was saved any more.
+    pub fn gone(&self) -> bool {
+        self.state == "done" && !Path::new(&self.path).exists()
+    }
+
     /// What the toolbar and the Downloads page show (never the full path).
     pub fn view(&self) -> serde_json::Value {
+        let gone = self.gone();
         serde_json::json!({
             "id": self.id,
             "url": self.url,
             "file": self.file_name(),
             "state": self.state,
-            "status": self.status(),
+            "status": if gone { "Moved or deleted".into() } else { self.status() },
+            "kind": self.kind(),
+            "gone": gone,
+            "started": self.started,
             "percent": self.percent(),
         })
     }
@@ -206,6 +237,8 @@ pub struct Store {
     pub downloads: Vec<Download>,
     /// Hosts the user chose to visit over plain HTTP this run. Never saved to disk.
     pub http_allowed: HashSet<String>,
+    /// Sites where you allowed ads from an incognito tab: for this run only, never saved to disk.
+    pub ads_allowed_private: Vec<String>,
     history_dirty: bool,
 }
 
@@ -242,9 +275,28 @@ impl Store {
             history: read_json(&dir.join("history.json")).unwrap_or_default(),
             downloads,
             http_allowed: HashSet::new(),
+            ads_allowed_private: Vec::new(),
             history_dirty: false,
             dir,
         }
+    }
+
+    /// The sites where ads are allowed, saved ones and this run's.
+    pub fn ads_allowed(&self) -> impl Iterator<Item = &String> {
+        self.settings.ads_allowed.iter().chain(&self.ads_allowed_private)
+    }
+
+    /// Allows ads on a site, or blocks them again.
+    pub fn allow_ads(&mut self, site: &str, allow: bool, private: bool) {
+        self.settings.ads_allowed.retain(|s| s != site);
+        self.ads_allowed_private.retain(|s| s != site);
+        if allow && private {
+            self.ads_allowed_private.push(site.into());
+        } else if allow {
+            self.settings.ads_allowed.push(site.into());
+            self.settings.ads_allowed.sort();
+        }
+        self.save_settings();
     }
 
     pub fn save_settings(&self) {
@@ -487,5 +539,37 @@ fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) {
     });
     if written.is_ok() {
         let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_download_is_gone_and_only_when_it_was_done() {
+        let here = std::env::current_exe().unwrap();
+        let mut d = Download { path: here.to_string_lossy().into_owned(), state: "done".into(), received: 2048, ..Default::default() };
+        assert!(!d.gone());
+        assert_eq!(d.view()["status"], "Done · 2 KB");
+        d.path = here.with_file_name("no such file.PDF").to_string_lossy().into_owned();
+        assert!(d.gone());
+        let v = d.view();
+        assert_eq!((v["status"].as_str(), v["kind"].as_str(), v["gone"].as_bool()), (Some("Moved or deleted"), Some("document"), Some(true)));
+        // A running or cancelled download has no file yet, and that's fine.
+        for state in ["in_progress", "cancelled", "failed"] {
+            d.state = state.into();
+            assert!(!d.gone(), "{state}");
+        }
+    }
+
+    #[test]
+    fn programs_look_like_programs() {
+        let kind = |f: &str| Download { path: format!("C:\\Downloads\\{f}"), ..Default::default() }.kind();
+        assert_eq!(kind("setup.EXE"), "program");
+        assert_eq!(kind("photo.jpg.exe"), "program");
+        assert_eq!(kind("photo.jpg"), "image");
+        assert_eq!(kind("backup.tar.gz"), "archive");
+        assert_eq!(kind("no extension"), "file");
     }
 }

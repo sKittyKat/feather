@@ -11,6 +11,7 @@
 #[cfg(not(windows))]
 compile_error!("Feather runs on Windows: it uses the WebView2 (Chromium) engine.");
 
+mod ads;
 mod engine;
 mod instance;
 mod nav;
@@ -59,6 +60,8 @@ const LIVE_ANSWER_WAIT: Duration = Duration::from_secs(10);
 /// long: it has to receive the result and finish the sign-in, often while you are still in the
 /// pop-up typing a password or a code.
 const POPUP_WAIT: Duration = Duration::from_secs(15 * 60);
+/// How long a decoy window lives (see App::decoy).
+const DECOY_LIFE: Duration = Duration::from_secs(4);
 const ZOOM_STEPS: &[f64] = &[0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
 /// How often a window carrying a dragged tab catches up with the pointer.
 const DRAG_STEP: Duration = Duration::from_millis(8);
@@ -89,7 +92,10 @@ enum Ev {
     /// A page opened a pop-up or a new-tab link; `request` is the engine's pending request
     /// (see engine::finish_popup).
     Popup { from: TabId, url: String, background: bool, request: u64, script_window: bool },
-    PopupBlocked(TabId),
+    /// Whose page, the window's address, and whether it was an ad.
+    PopupBlocked(TabId, String, bool),
+    /// A pop-up ad was held back, and its page is waiting for the window: a decoy goes to it.
+    Decoy(TabId, u64),
     /// A page asked to close its tab (a sign-in pop-up that is done).
     CloseRequested(TabId),
     Blocked(TabId, String),
@@ -97,6 +103,8 @@ enum Ev {
     Download(TabId, u64),
     /// A download ended: "done", "failed" or "cancelled", and the bytes saved.
     DownloadEnd(u64, &'static str, u64),
+    /// Windows couldn't open a downloaded file.
+    OpenFailed(WinId),
     /// A menu command, as "<window id>:<command>".
     Cmd(String),
     /// A keyboard shortcut pressed inside a page.
@@ -133,9 +141,16 @@ enum UiMsg {
     Detach { id: TabId, x: f64 },
     Suggest { text: String },
     Dropdown { height: f64 },
-    /// The downloads panel: show a saved file in its folder, or stop a running download.
+    /// The downloads panel: open a saved file, show it in its folder, start a failed download
+    /// again, or stop a running one.
+    DownloadOpen { id: u64 },
+    DownloadRetry { id: u64 },
+    /// The panel opened: files may have been moved or deleted since it was last filled.
+    DownloadsLook,
     DownloadShow { id: u64 },
     DownloadCancel { id: u64 },
+    /// "Open" on the note about a pop-up ad: Feather got it wrong, open the window after all.
+    OpenBlocked,
     Open { url: String, #[serde(default)] new_tab: bool },
     /// The toolbar's own window buttons: close, minimize, zoom, and resizing from the top edge.
     Window { action: String, #[serde(default)] dir: String },
@@ -150,6 +165,8 @@ enum PageMsg {
     HistoryRemove { url: String },
     HistoryClear,
     BookmarkRemove { url: String },
+    DownloadOpen { id: u64 },
+    DownloadRetry { id: u64 },
     DownloadShow { id: u64 },
     DownloadCancel { id: u64 },
     DownloadsClear,
@@ -574,6 +591,11 @@ impl Win {
         let _ = self.ui.evaluate_script(&format!("window.feather&&feather.toast({})", json!(msg)));
     }
 
+    /// A note with a button that sends the toolbar message `cmd` back.
+    fn toast_with(&self, msg: &str, button: &str, cmd: &str) {
+        let _ = self.ui.evaluate_script(&format!("window.feather&&feather.toast({},{},{})", json!(msg), json!(button), json!(cmd)));
+    }
+
     /// Like `toast`, but not while the downloads panel is open: it already shows this.
     fn download_toast(&self, msg: &str) {
         let _ = self.ui.evaluate_script(&format!("window.feather&&feather.downloadToast({})", json!(msg)));
@@ -609,8 +631,13 @@ impl Win {
 
     /// The ⋯ menu. Its commands come back as Ev::Cmd("<window id>:<command>").
     fn show_menu(&self, x: f64, y: f64, windows: usize) {
-        use muda::{ContextMenu, MenuItem, PredefinedMenuItem, Submenu};
-        let bar_shown = self.store.lock().unwrap().settings.show_bookmarks_bar;
+        use muda::{CheckMenuItem, ContextMenu, MenuItem, PredefinedMenuItem, Submenu};
+        let url = self.active_tab().map(|t| t.url.clone()).unwrap_or_default();
+        let (bar_shown, ads_on, ads_here) = {
+            let s = self.store.lock().unwrap();
+            (s.settings.show_bookmarks_bar, s.settings.block_ads, ads::allowed_on(&url, s.ads_allowed()))
+        };
+        let ads_apply = ads_on && ads::site_key(&url).is_some();
         let m = Submenu::new("", true);
         let item = |id: &str, text: &str| MenuItem::with_id(format!("{}:{id}", self.id), text, true, None);
         let sep = || PredefinedMenuItem::separator();
@@ -631,6 +658,8 @@ impl Win {
             Box::new(item("zoom_out", "Zoom out\tCtrl+-")),
             Box::new(item("zoom_reset", "Reset zoom\tCtrl+0")),
             Box::new(item("fullscreen", "Full screen\tF11")),
+            Box::new(sep()),
+            Box::new(CheckMenuItem::with_id(format!("{}:toggle_site_ads", self.id), "Block ads on this site", ads_apply, ads_apply && !ads_here, None)),
             Box::new(sep()),
             Box::new(item("find", "Find in page\tCtrl+F")),
             Box::new(item("print", "Print\tCtrl+P")),
@@ -725,6 +754,12 @@ struct App {
     /// far it got and how it ended.
     parked: Vec<(TabId, WebView)>,
     next_progress: Instant,
+    /// The last pop-up ad held back, and whose page asked for it (see UiMsg::OpenBlocked).
+    blocked_popup: Option<(TabId, String)>,
+    /// Empty windows given to pages whose pop-up ad was held back, and when (see `decoy`).
+    decoys: Vec<(Instant, WebView)>,
+    /// The download last opened, and when.
+    last_opened: Option<(u64, Instant)>,
 }
 
 impl App {
@@ -739,6 +774,10 @@ impl App {
         #[cfg(debug_assertions)]
         if let Some(port) = std::env::var("FEATHER_DEVTOOLS_PORT").ok().and_then(|p| p.parse::<u16>().ok()) {
             args.push_str(&format!(" --remote-debugging-port={port}"));
+        }
+        #[cfg(debug_assertions)]
+        if let Ok(rules) = std::env::var("FEATHER_HOST_RULES") {
+            args.push_str(&format!(" --host-resolver-rules=\"{rules}\""));
         }
         let ui = build_toolbar(
             WebViewBuilder::new_with_web_context(&mut ctx).with_additional_browser_args(&args),
@@ -767,6 +806,9 @@ impl App {
             running: Vec::new(),
             next_progress: Instant::now(),
             parked: Vec::new(),
+            blocked_popup: None,
+            decoys: Vec::new(),
+            last_opened: None,
         })
     }
 
@@ -799,16 +841,19 @@ impl App {
 
     /// Sends the downloads to every window's toolbar, and to open Downloads pages.
     fn push_downloads(&self) {
+        let on_page = |t: &&Tab| nav::internal_page(&t.url) == Some("downloads") && !t.suspended && t.webview.is_some();
         let (bar, page) = {
             let s = self.store.lock().unwrap();
             let recent: Vec<_> = s.downloads.iter().filter(|d| d.recent).take(50).map(|d| d.view()).collect();
-            (json!(recent), pages::downloads(&s))
+            // The whole list, only for someone looking at it: it checks that each file still exists.
+            let page = self.wins.iter().flat_map(|w| &w.tabs).any(|t| on_page(&t)).then(|| pages::downloads(&s));
+            (json!(recent), page.unwrap_or_default())
         };
         for w in &self.wins {
             if !w.window.is_minimized() {
                 let _ = w.ui.evaluate_script(&format!("window.feather&&feather.downloads({bar})"));
             }
-            for t in w.tabs.iter().filter(|t| nav::internal_page(&t.url) == Some("downloads") && !t.suspended) {
+            for t in w.tabs.iter().filter(on_page) {
                 if let Some(wv) = &t.webview {
                     // The tab may have just moved on to a website, so the script looks where it
                     // is first: only Feather's own page ever gets the list. (A page can't fake its
@@ -867,6 +912,41 @@ impl App {
 
     /// Opens a downloaded file's folder. The toolbar and the Downloads page only name the
     /// download; the path comes from Feather's own list.
+    /// Opens a finished download with the app Windows uses for it. The page or panel only names the
+    /// download; which file that is comes from Feather's own list. Programs were asked about when
+    /// they were saved, and Windows checks files from the web again as they open.
+    fn open_download(&mut self, wi: usize, id: u64) {
+        let Some(d) = self.store.lock().unwrap().download(id).filter(|d| d.state == "done").cloned() else { return };
+        // The second click of a double click.
+        if self.last_opened.is_some_and(|(o, at)| o == id && at.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        let path = PathBuf::from(&d.path);
+        if !path.exists() {
+            self.wins[wi].toast("That file was moved or deleted");
+            self.push_downloads();
+            return;
+        }
+        self.last_opened = Some((id, Instant::now()));
+        let (p, win) = (self.proxy.clone(), self.wins[wi].id);
+        engine::open_file(&path, move || {
+            let _ = p.send_event(Ev::OpenFailed(win));
+        });
+    }
+
+    /// Downloads a file that failed, was cancelled or is gone again, from the same address.
+    fn retry_download(&self, wi: usize, id: u64) {
+        let Some(url) = self.store.lock().unwrap().download(id).filter(|d| !d.active() && (d.state != "done" || d.gone())).map(|d| d.url.clone()) else { return };
+        if !matches!(nav::scheme_of(&url).as_str(), "http" | "https") {
+            self.wins[wi].toast("Start this download again from its page");
+            return;
+        }
+        if let Some((tab, wv)) = self.wins[wi].active_tab().and_then(|t| Some((t, t.webview.as_ref()?))) {
+            *tab.gate.asked.lock().unwrap() = url.clone();
+            let _ = wv.load_url(&url);
+        }
+    }
+
     fn show_download(&self, wi: usize, id: u64) {
         let path = self.store.lock().unwrap().download(id).map(|d| PathBuf::from(&d.path));
         if let Some(p) = path {
@@ -874,6 +954,7 @@ impl App {
                 engine::show_in_folder(&p);
             } else {
                 self.wins[wi].toast("That file was moved or deleted");
+                self.push_downloads();
             }
         }
     }
@@ -943,6 +1024,7 @@ impl App {
     }
 
     fn remove_window(&mut self, wi: usize) {
+        self.decoys.clear(); // they may live in this window
         let mut w = self.wins.remove(wi);
         if self.drag.as_ref().is_some_and(|d| d.win == w.id) {
             self.drag = None;
@@ -1182,7 +1264,7 @@ impl App {
         };
         let p = self.proxy.clone();
         let store = self.store.clone();
-        let mut builder = WebViewBuilder::new()
+        let builder = WebViewBuilder::new()
             .with_environment(self.env.clone())
             .with_https_scheme(true)
             .with_incognito(incognito)
@@ -1192,10 +1274,6 @@ impl App {
             .with_bounds(win.content_rect())
             .with_visible(visible)
             .with_focused(focused);
-        // A pop-up's page comes from the engine: its webview must not load anything itself.
-        if adopt.is_none() {
-            builder = builder.with_url(&url);
-        }
         let wv = builder
             .with_initialization_script_for_main_only(engine::SMOOTH_VIDEO_JS, false)
             .with_initialization_script_for_main_only(engine::live_connections_js(), true)
@@ -1205,10 +1283,14 @@ impl App {
             })
             .with_ipc_handler({
                 let p = p.clone();
-                // Only Feather's own pages may send commands; messages from websites are ignored.
+                let gate = gate.clone();
+                // Only Feather's own pages may send commands. Websites' messages are ignored, but
+                // for the ad blocker's page script saying what a click landed on.
                 move |req: Request<String>| {
                     if req.uri().to_string().starts_with(nav::INTERNAL) {
                         let _ = p.send_event(Ev::Page(id, req.into_body()));
+                    } else {
+                        gate.clicked(req.body());
                     }
                 }
             })
@@ -1234,6 +1316,24 @@ impl App {
             .build_as_child(&win.window)?;
 
         engine::ignore_app_region(&wv);
+        engine::answer_ads(&wv, &self.env, {
+            let store = store.clone();
+            let gate = gate.clone();
+            move |url, document| {
+                let next = gate.next.lock().unwrap();
+                if document && *next == url {
+                    return false; // the page itself, not a frame in it
+                }
+                let s = store.lock().unwrap();
+                s.settings.block_ads
+                    && [&*gate.current.lock().unwrap(), &*next].iter().all(|page| ads::is_ad(url, page) && !ads::allowed_on(page, s.ads_allowed()))
+            }
+        });
+        engine::hear_frames(&wv, {
+            let gate = gate.clone();
+            move |msg| gate.clicked(&msg)
+        });
+        self.set_ad_blocker(&wv, &gate, false);
         engine::harden(&wv, smartscreen, &tracking);
         engine::attach_tab_hooks(
             &wv,
@@ -1243,10 +1343,21 @@ impl App {
                     let gate = gate.clone();
                     let store = store.clone();
                     move |req| {
-                        let (https_first, allowed) = {
+                        let (https_first, allowed, takeover) = {
                             let s = store.lock().unwrap();
-                            (s.settings.https_first, s.http_allowed.clone())
+                            let page = gate.current.lock().unwrap();
+                            // A page may not send this tab, or a window it opened, to a pop-up ad.
+                            let by_page = !req.history_nav && *gate.asked.lock().unwrap() != req.url && (!req.user_initiated || gate.opened_by_page.load(Ordering::Relaxed));
+                            let takeover = s.settings.block_ads && by_page && ads::is_takeover(&req.url, &page) && !ads::allowed_on(&page, s.ads_allowed());
+                            (s.settings.https_first, s.http_allowed.clone(), takeover)
                         };
+                        if takeover {
+                            let _ = p.send_event(Ev::PopupBlocked(id, req.url, true));
+                            if gate.opened_by_page.load(Ordering::Relaxed) {
+                                let _ = p.send_event(Ev::CloseRequested(id));
+                            }
+                            return false;
+                        }
                         let info = nav::NavInfo {
                             url: &req.url,
                             nav_id: req.nav_id,
@@ -1256,6 +1367,7 @@ impl App {
                         };
                         match nav::decide(&info, &gate, https_first, |h| allowed.contains(h)) {
                             nav::Decision::Allow => {
+                                *gate.next.lock().unwrap() = req.url;
                                 let _ = p.send_event(Ev::NavStart(id));
                                 true
                             }
@@ -1331,11 +1443,22 @@ impl App {
                 on_popup: Box::new({
                     let p = p.clone();
                     let store = store.clone();
+                    let gate = gate.clone();
                     move |r| {
-                        let block = store.lock().unwrap().settings.block_popups;
-                        if block && !r.user_initiated {
-                            let _ = p.send_event(Ev::PopupBlocked(id));
+                        let (block, ad, clicked) = {
+                            let s = store.lock().unwrap();
+                            let page = gate.current.lock().unwrap();
+                            let ad = s.settings.block_ads && !ads::allowed_on(&page, s.ads_allowed()) && ads::popup_is_ad(&r.url, &page, gate.click.lock().unwrap().as_ref());
+                            (s.settings.block_popups, ad, r.user_initiated || ads::is_clicked_link(&r.url, gate.click.lock().unwrap().as_ref()))
+                        };
+                        if block && !clicked {
+                            let _ = p.send_event(Ev::PopupBlocked(id, r.url, false));
                             return false;
+                        }
+                        if ad {
+                            let _ = p.send_event(Ev::PopupBlocked(id, r.url, true));
+                            let _ = p.send_event(Ev::Decoy(id, r.id));
+                            return true;
                         }
                         if !nav::popup_allowed(&r.url) {
                             let _ = p.send_event(Ev::Blocked(id, r.url));
@@ -1397,7 +1520,41 @@ impl App {
         if tab.muted {
             engine::set_muted(&wv, true);
         }
+        // Loaded only now, so the ad blocker and the rules above are there for the first page too.
+        // A pop-up's page comes from the engine: its webview must not load anything itself.
+        if adopt.is_none() {
+            *gate.asked.lock().unwrap() = url.clone();
+            wv.load_url(&url)?;
+        }
         Ok(wv)
+    }
+
+    /// Fits a tab with the ad blocker as Settings has it now, from its next page on. `again`: the
+    /// tab had been fitted before.
+    fn set_ad_blocker(&self, wv: &WebView, gate: &nav::TabGate, again: bool) {
+        let (on, js) = {
+            let s = self.store.lock().unwrap();
+            let allowed: Vec<String> = s.ads_allowed().cloned().collect();
+            (s.settings.block_ads, s.settings.block_ads.then(|| ads::page_script(engine::live_key(), &allowed)))
+        };
+        if again {
+            engine::watch_requests(wv, false);
+        }
+        if on {
+            engine::watch_requests(wv, true);
+        }
+        let old = gate.ad_script.lock().unwrap().take();
+        let new = engine::swap_page_script(wv, old, js);
+        *gate.ad_script.lock().unwrap() = new;
+    }
+
+    /// The ad blocker's settings changed: every open tab follows from its next page on.
+    fn update_ad_blocker(&self) {
+        for t in self.wins.iter().flat_map(|w| &w.tabs) {
+            if let Some(wv) = &t.webview {
+                self.set_ad_blocker(wv, &t.gate, true);
+            }
+        }
     }
 
     fn ensure_loaded(&mut self, wi: usize, idx: usize, visible: bool, focused: bool) {
@@ -1437,6 +1594,7 @@ impl App {
         let mut tab = Tab::new(id, self.wins[wi].tabs[i].incognito, url, String::new());
         tab.opener = Some((from, script_window.then(Instant::now)));
         tab.adopt = Some(request);
+        tab.gate.opened_by_page.store(true, Ordering::Relaxed);
         self.insert_tab(wi, tab, background, true);
         let Some((wi, ti)) = self.find_tab(id) else {
             engine::finish_popup(request, None);
@@ -1449,6 +1607,31 @@ impl App {
             let mut cf = ControlFlow::Wait;
             self.close_tab(wi, ti, &mut cf);
         }
+    }
+
+    /// Gives a page whose pop-up ad was held back a real window, empty, silent and never shown.
+    /// Pages ask `window.open` whether their ad opened; this one looks as if it did, and as if you
+    /// closed it a few seconds later. One at a time, so a page can't pile them up.
+    fn decoy(&mut self, from: TabId, request: u64) {
+        let wv = match self.find_tab(from) {
+            Some((wi, i)) if self.decoys.is_empty() => {
+                let win = &self.wins[wi];
+                WebViewBuilder::new()
+                    .with_environment(self.env.clone())
+                    .with_incognito(win.tabs[i].incognito)
+                    .with_visible(false)
+                    .with_focused(false)
+                    .with_bounds(win.content_rect())
+                    .build_as_child(&win.window)
+                    .ok()
+            }
+            _ => None,
+        };
+        if let Some(wv) = &wv {
+            engine::keep_empty(wv, &self.env);
+        }
+        engine::finish_popup(request, wv.as_ref());
+        self.decoys.extend(wv.map(|wv| (Instant::now(), wv)));
     }
 
     /// A page closed its own tab (`window.close()`): a sign-in pop-up that is done goes back to
@@ -1592,6 +1775,7 @@ impl App {
         tab.title.clear();
         match &tab.webview {
             Some(wv) => {
+                *tab.gate.asked.lock().unwrap() = url.to_string();
                 let _ = wv.load_url(url);
             }
             None => self.ensure_loaded(wi, idx, idx == active, idx == active),
@@ -1753,6 +1937,21 @@ impl App {
                 }
                 self.push_all();
             }
+            "toggle_site_ads" => {
+                let Some((site, private)) = w.active_tab().and_then(|t| Some((ads::site_key(&t.url)?, t.incognito))) else { return };
+                let allow = {
+                    let mut s = self.store.lock().unwrap();
+                    let allow = !s.ads_allowed().any(|a| *a == site);
+                    s.allow_ads(&site, allow, private);
+                    allow
+                };
+                self.update_ad_blocker();
+                let w = &self.wins[wi];
+                w.toast(&if allow { format!("Ads allowed on {site}") } else { format!("Ads blocked on {site}") });
+                if let Some(wv) = w.active_wv() {
+                    let _ = wv.reload();
+                }
+            }
             "clear_data" => self.clear_data(wi),
             "quit" => self.quit(cf),
             _ => {}
@@ -1774,6 +1973,7 @@ impl App {
             s.clear_history();
             s.clear_downloads();
             s.http_allowed.clear();
+            s.ads_allowed_private.clear();
         }
         self.closed.clear();
         self.push_downloads();
@@ -1784,6 +1984,7 @@ impl App {
         self.save_session();
         self.store.lock().unwrap().flush_history();
         self.drag = None;
+        self.decoys.clear();
         self.wins.clear();
         *cf = ControlFlow::Exit;
     }
@@ -1878,7 +2079,14 @@ impl App {
             }
             Ev::Load(id, url) => {
                 if let Some((wi, i)) = self.find_tab(id) {
-                    if let Some(wv) = &self.wins[wi].tabs[i].webview {
+                    let tab = &self.wins[wi].tabs[i];
+                    if let Some(wv) = &tab.webview {
+                        // Still your doing if you typed the address this was made from.
+                        let mut asked = tab.gate.asked.lock().unwrap();
+                        if asked.split_once("://").map(|a| a.1) == url.split_once("://").map(|u| u.1) {
+                            *asked = url.clone();
+                        }
+                        drop(asked);
                         let _ = wv.load_url(&url);
                     }
                 }
@@ -1908,7 +2116,18 @@ impl App {
             Ev::Popup { from, url, background, request, script_window } => self.open_popup(from, url, background, request, script_window),
             Ev::CloseRequested(id) => self.close_requested(id, cf),
             Ev::Quit => self.quit(cf),
-            Ev::PopupBlocked(id) => self.wins[self.window_of(id)].toast("Pop-up blocked"),
+            Ev::Decoy(from, request) => self.decoy(from, request),
+            Ev::PopupBlocked(id, url, ad) => {
+                let w = &self.wins[self.window_of(id)];
+                let msg = if ad { "Pop-up ad blocked" } else { "Pop-up blocked" };
+                if web_or_file(&url) && nav::scheme_of(&url) != "file" {
+                    w.toast_with(msg, "Open", "open_blocked");
+                    self.blocked_popup = Some((id, url));
+                } else {
+                    w.toast(msg);
+                    self.blocked_popup = None;
+                }
+            }
             Ev::Blocked(id, url) => {
                 let scheme = nav::scheme_of(&url);
                 let msg = match scheme.as_str() {
@@ -1929,6 +2148,10 @@ impl App {
                 self.running.push(Running { id, tab, at: now, received: 0, speed: 0.0 });
                 self.wins[self.window_of(tab)].download_toast(&format!("Downloading {name}"));
                 self.push_downloads();
+            }
+            Ev::OpenFailed(win) => {
+                let wi = self.win_index(win).unwrap_or_else(|| self.front());
+                self.wins[wi].toast("No app on this computer opens that file. Use Show in folder instead");
             }
             Ev::DownloadEnd(id, end, bytes) => self.download_ended(id, end, bytes),
             Ev::Cmd(s) => {
@@ -2122,8 +2345,21 @@ impl App {
                 }
                 w.layout();
             }
+            UiMsg::DownloadOpen { id } => self.open_download(wi, id),
+            UiMsg::DownloadRetry { id } => self.retry_download(wi, id),
+            UiMsg::DownloadsLook => self.push_downloads(),
             UiMsg::DownloadShow { id } => self.show_download(wi, id),
             UiMsg::DownloadCancel { id } => engine::cancel_download(id),
+            UiMsg::OpenBlocked => {
+                if let Some((from, url)) = self.blocked_popup.take() {
+                    let incognito = match self.find_tab(from) {
+                        Some((w, t)) => self.wins[w].tabs[t].incognito,
+                        // Its tab is gone: open it where nothing is kept if that is where you are.
+                        None => self.wins[wi].active_tab().is_some_and(|t| t.incognito),
+                    };
+                    self.new_tab(wi, Some(url), incognito, false, true);
+                }
+            }
             UiMsg::Open { url, new_tab } => self.open_from_user(wi, url, new_tab),
             UiMsg::Window { action, dir } => {
                 let w = &self.wins[wi];
@@ -2192,6 +2428,8 @@ impl App {
                 self.store.lock().unwrap().remove_bookmark(&url);
                 self.push_all();
             }
+            ("downloads", PageMsg::DownloadOpen { id }) => self.open_download(wi, id),
+            ("downloads", PageMsg::DownloadRetry { id }) => self.retry_download(wi, id),
             ("downloads", PageMsg::DownloadShow { id }) => self.show_download(wi, id),
             ("downloads", PageMsg::DownloadCancel { id }) => engine::cancel_download(id),
             ("downloads", PageMsg::DownloadsClear) => {
@@ -2246,6 +2484,9 @@ impl App {
             "https_first" if as_bool.is_some() => st.https_first = as_bool.unwrap(),
             "smartscreen" if as_bool.is_some() => st.smartscreen = as_bool.unwrap(),
             "block_popups" if as_bool.is_some() => st.block_popups = as_bool.unwrap(),
+            "block_ads" if as_bool.is_some() => st.block_ads = as_bool.unwrap(),
+            // Settings' list of sites where ads are allowed: block them there again.
+            "block_ads_on" if !as_str.is_empty() => s.allow_ads(as_str, false, false),
             "suspend_background" if as_bool.is_some() => st.suspend_background = as_bool.unwrap(),
             "compress_on_minimize" if as_bool.is_some() => st.compress_on_minimize = as_bool.unwrap(),
             _ => return,
@@ -2253,6 +2494,9 @@ impl App {
         s.save_settings();
         let settings = s.settings.clone();
         drop(s);
+        if key.starts_with("block_ads") {
+            self.update_ad_blocker();
+        }
         for w in &self.wins {
             for t in &w.tabs {
                 if let Some(wv) = &t.webview {
@@ -2272,6 +2516,7 @@ impl App {
 
     fn tick(&mut self) {
         self.next_tick = Instant::now() + TICK;
+        self.decoys.retain(|(at, _)| at.elapsed() < DECOY_LIFE);
         let settings = self.store.lock().unwrap().settings.clone();
         let mut changed = vec![false; self.wins.len()];
         let waiting_for_popup: std::collections::HashSet<TabId> = self

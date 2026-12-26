@@ -64,8 +64,9 @@ pub fn live_connections_js() -> String {
     include_str!("live_connections.js").replace("__FEATHER_LIVE__", live_key())
 }
 
-/// The name of the page function Feather asks, random for each run of Feather.
-fn live_key() -> &'static str {
+/// The name of the page function Feather asks, and the mark on what its page script reports;
+/// random for each run of Feather.
+pub fn live_key() -> &'static str {
     use std::hash::BuildHasher;
     static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     KEY.get_or_init(|| format!("__feather{:016x}", std::collections::hash_map::RandomState::new().hash_one(std::process::id())))
@@ -122,6 +123,52 @@ pub fn finish_popup(id: u64, new: Option<&WebView>) {
     }
 }
 
+
+/// Makes a webview a window that opens any address without contacting it: every page in it is
+/// empty, runs no scripts, makes no sound and downloads nothing (see App::decoy). Refusing its
+/// navigations wouldn't do: the engine asks the server first.
+pub fn keep_empty(wv: &WebView, env: &ICoreWebView2Environment) {
+    let core = wv.webview();
+    let env = env.clone();
+    let mut token = 0i64;
+    unsafe {
+        if let Ok(s) = core.Settings() {
+            let _ = s.SetIsScriptEnabled(false);
+        }
+        if let Ok(w8) = core.cast::<ICoreWebView2_8>() {
+            let _ = w8.SetIsMuted(true);
+        }
+        if let Ok(w22) = core.cast::<ICoreWebView2_22>() {
+            let _ = w22.AddWebResourceRequestedFilterWithRequestSourceKinds(&HSTRING::from("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
+        }
+        let _ = core.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let page = windows::Win32::UI::Shell::SHCreateMemStream(Some(b"<!doctype html><title></title>"));
+                args.SetResponse(&env.CreateWebResourceResponse(page.as_ref(), 200, &HSTRING::from("OK"), &HSTRING::from("Content-Type: text/html\r\nCache-Control: no-store"))?)
+            })),
+            &mut token,
+        );
+        // Web pages only: nothing that starts an app or opens a file.
+        let _ = core.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let url = pwstr_string(|p| args.Uri(p));
+                if !matches!(crate::nav::scheme_of(&url).as_str(), "http" | "https" | "about") { args.SetCancel(true) } else { Ok(()) }
+            })),
+            &mut token,
+        );
+        if let Ok(w4) = core.cast::<ICoreWebView2_4>() {
+            let _ = w4.add_DownloadStarting(
+                &DownloadStartingEventHandler::create(Box::new(|_, args| match args {
+                    Some(args) => args.SetCancel(true),
+                    None => Ok(()),
+                })),
+                &mut token,
+            );
+        }
+    }
+}
 
 pub struct DownloadRequest {
     pub url: String,
@@ -263,6 +310,156 @@ pub fn harden(wv: &WebView, smartscreen: bool, tracking: &str) {
         }
     }
     set_tracking_prevention(wv, tracking);
+}
+
+/// What the ad blocker looks at: pages, frames, scripts, pictures and data. Style sheets, fonts
+/// and media files go past Feather untouched.
+const AD_CARRIERS: [COREWEBVIEW2_WEB_RESOURCE_CONTEXT; 6] = [
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING,
+];
+
+/// Turns the ad blocker's look at a tab's requests on or off (see `answer_ads`).
+pub fn watch_requests(wv: &WebView, on: bool) {
+    let Ok(core) = wv.webview().cast::<ICoreWebView2_22>() else { return };
+    let any = HSTRING::from("*");
+    for kind in AD_CARRIERS {
+        unsafe {
+            let _ = if on {
+                core.AddWebResourceRequestedFilterWithRequestSourceKinds(&any, kind, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)
+            } else {
+                core.RemoveWebResourceRequestedFilterWithRequestSourceKinds(&any, kind, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)
+            };
+        }
+    }
+}
+
+/// Answers a tab's requests to ad networks with Feather's own stand-ins (see ads::answer), so they
+/// never leave the computer and look to the page like an ad network with no ad to show. `is_ad`
+/// decides, from the address and whether it is a page or frame.
+pub fn answer_ads(wv: &WebView, env: &ICoreWebView2Environment, is_ad: impl Fn(&str, bool) -> bool + 'static) {
+    use crate::ads::{self, Kind};
+    use windows::Win32::UI::Shell::SHCreateMemStream;
+    let env = env.clone();
+    let mut token = 0i64;
+    unsafe {
+        let _ = wv.webview().add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |view, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                args.ResourceContext(&mut context)?;
+                let kind = match context {
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => Kind::Document,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => Kind::Script,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => Kind::Image,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => Kind::Data,
+                    _ => return Ok(()),
+                };
+                let request = args.Request()?;
+                let url = pwstr_string(|p| request.Uri(p));
+                if !is_ad(&url, kind == Kind::Document) {
+                    return Ok(());
+                }
+                let (mime, body) = ads::answer(&url, kind);
+                // The page that asked may read the answer, as ad networks allow.
+                let sent = request.Headers()?;
+                let header = |name: &str| pwstr_string(|p| sent.GetHeader(&HSTRING::from(name), p));
+                let origin = header("Origin");
+                let mut head = format!("Content-Type: {mime}\r\nCache-Control: private, no-store\r\nCross-Origin-Resource-Policy: cross-origin\r\nTiming-Allow-Origin: *");
+                if origin.is_empty() || origin.contains(['\r', '\n']) {
+                    head.push_str("\r\nAccess-Control-Allow-Origin: *");
+                } else {
+                    let wanted = header("Access-Control-Request-Headers");
+                    head.push_str(&format!("\r\nAccess-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nVary: Origin"));
+                    if !wanted.is_empty() && !wanted.contains(['\r', '\n']) {
+                        head.push_str(&format!("\r\nAccess-Control-Allow-Headers: {wanted}\r\nAccess-Control-Allow-Methods: GET, HEAD, POST, PUT, OPTIONS"));
+                    }
+                }
+                let stream = SHCreateMemStream(Some(body));
+                args.SetResponse(&env.CreateWebResourceResponse(stream.as_ref(), 200, &HSTRING::from("OK"), &HSTRING::from(head))?)?;
+                // An ad's empty frame would leave a hole in the page.
+                if let (Kind::Document, Some(view)) = (kind, view) {
+                    let js = format!("for(const f of document.querySelectorAll('iframe'))if(f.src==={})f.style.setProperty('display','none','important')", serde_json::json!(url));
+                    let _ = view.ExecuteScript(&HSTRING::from(js), None);
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
+/// Puts a script into every page and frame the tab loads from now on, before the page's own, in
+/// place of the script `old`. Returns the engine's name for it.
+pub fn swap_page_script(wv: &WebView, old: Option<String>, js: Option<String>) -> Option<String> {
+    let core = wv.webview();
+    if let Some(old) = old {
+        unsafe {
+            let _ = core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old));
+        }
+    }
+    let js = HSTRING::from(js?);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| unsafe { core.AddScriptToExecuteOnDocumentCreated(&js, &handler).map_err(Into::into) }),
+        Box::new(move |result, id| {
+            let _ = tx.send(id);
+            result
+        }),
+    );
+    rx.try_recv().ok()
+}
+
+/// Passes on what Feather's page script says from inside frames. (The top page's messages come
+/// through wry.)
+pub fn hear_frames(wv: &WebView, hear: impl Fn(String) + 'static) {
+    fn listen(frame: &ICoreWebView2Frame, hear: std::rc::Rc<dyn Fn(String)>) {
+        let mut token = 0i64;
+        unsafe {
+            if let Ok(f) = frame.cast::<ICoreWebView2Frame2>() {
+                let hear = hear.clone();
+                let _ = f.add_WebMessageReceived(
+                    &FrameWebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                        if let Some(args) = args {
+                            hear(pwstr_string(|p| args.TryGetWebMessageAsString(p)));
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+            }
+            // Frames inside frames.
+            if let Ok(f) = frame.cast::<ICoreWebView2Frame7>() {
+                let _ = f.add_FrameCreated(
+                    &FrameChildFrameCreatedEventHandler::create(Box::new(move |_, args| {
+                        if let Some(frame) = args.and_then(|a| a.Frame().ok()) {
+                            listen(&frame, hear.clone());
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+            }
+        }
+    }
+    let Ok(core) = wv.webview().cast::<ICoreWebView2_4>() else { return };
+    let hear: std::rc::Rc<dyn Fn(String)> = std::rc::Rc::new(hear);
+    let mut token = 0i64;
+    unsafe {
+        let _ = core.add_FrameCreated(
+            &FrameCreatedEventHandler::create(Box::new(move |_, args| {
+                if let Some(frame) = args.and_then(|a| a.Frame().ok()) {
+                    listen(&frame, hear.clone());
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
 }
 
 pub fn set_smartscreen(wv: &WebView, on: bool) {
@@ -1028,6 +1225,25 @@ pub fn open_external(url: &str) {
     unsafe {
         ShellExecuteW(None, &verb, &u, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
     }
+}
+
+/// Opens a file with the app Windows uses for it. Windows still knows the file came from the web
+/// (the engine marks downloads), so its own checks apply. It runs aside, because Windows may ask
+/// something first; `failed` hears if nothing could open the file.
+pub fn open_file(path: &std::path::Path, failed: impl FnOnce() + Send + 'static) {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    let file = HSTRING::from(path.as_os_str());
+    std::thread::spawn(move || unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let result = ShellExecuteW(None, PCWSTR::null(), &file, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        // 32 and less are errors; 5 is also what saying no to Windows' own question gives.
+        if (result.0 as isize) <= 32 && result.0 as isize != 5 {
+            failed();
+        }
+        if com.is_ok() {
+            CoUninitialize();
+        }
+    });
 }
 
 /// Opens the file's folder with the file selected, through the Windows shell itself: no program

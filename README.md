@@ -64,11 +64,14 @@ You can also skip Setup and run `feather.exe` directly from any folder of its ow
 - Downloads saved to your Downloads folder, shown as they happen: a downloads button joins the
   toolbar with the first download. Its ring fills up as files download (and turns while a file's
   size is unknown); a blue dot (done) or red dot (failed) waits there until you look. Click it for
-  each file's progress, size, speed and time left, with Cancel and Show in folder. The Downloads
-  page (Ctrl+J) shows the same, live.
+  each file's progress, size, speed and time left. **Click a finished file to open it** with the
+  app Windows uses for it; the button beside it shows it in its folder, cancels it, or downloads it
+  again if it failed or is gone. The Downloads page (Ctrl+J) shows the same, live.
 - A download carries on when you close its tab, and one the server breaks off is retried by the
   engine (up to five times) before it is marked as failed. Two downloads of the same address get
   two files.
+- Ad blocker, on by default: ads, video ads (YouTube too) and pop-up ads, in incognito tabs as
+  well. See *Ad blocker* below.
 - Incognito tabs: nothing is written to disk
 - Sign-in windows work as in Chrome: "Sign in with Google", "Continue with Facebook", Apple,
   payment and other pop-ups open as a tab linked to the page that opened them. When you're done
@@ -127,7 +130,8 @@ icon tile, and `feather.ico`.
 - The engine runs with lean switches: no spare pre-started process, no back/forward page cache,
   one process per site, no translation or casting services. (JavaScript keeps its normal memory
   settings on purpose: see *Heavy sites*.)
-- Tracking prevention blocks trackers and many ads, which also saves memory.
+- The ad blocker and tracking prevention keep ads and trackers from loading, which also saves
+  memory.
 - The leaf chip in the toolbar shows how much memory Feather is using right now.
 
 Measured on a Windows 11 PC: with one site open (rust-lang.org) the leaf chip shows about
@@ -161,6 +165,29 @@ Measured on a Windows 11 PC (RTX 3080): YouTube playing a 4K60 video in a normal
 On a laptop with two graphics chips, Windows usually runs browsers on the power-saving one.
 Feather leaves that choice to Windows, so it doesn't drain the battery on every page.
 
+## Ad blocker
+
+It is built into Feather, so there is no extension to install.
+
+- **Ads never load.** Requests to about 250 ad networks don't leave your computer. Feather answers
+  them itself, the way the network would when it has no ad to show.
+- **Sites get little to notice.** The usual checks for ad blockers look for failed requests, missing
+  ad scripts or hidden ad boxes. Ad scripts report that they loaded, requests succeed, and the
+  "bait" boxes sites plant to catch a blocker are left alone.
+- **Pop-up ads** hung on your clicks don't open: windows from pop-up networks, and windows that open
+  when you click an empty spot, a video player or one of the site's own links. A note offers
+  **Open** in case it was a window you wanted. Sign-in, sharing and payment windows are left alone.
+- **Sites' own ads** are hidden on Google, Bing, DuckDuckGo and Reddit, and taken out of YouTube
+  videos.
+- **If a site doesn't work**, open the ⋯ menu and turn off **Block ads on this site**. Settings lists
+  the sites where you did, and has a switch for the whole blocker.
+
+What it can't do: no blocker is invisible to every site, and some, YouTube above all, keep changing
+how they look for one. Ads that a site serves from its own address, such as those in Facebook, X or
+Twitch, still show, and so can a pop-up from a real button to a network that isn't on the list. The
+list (`src/ads/networks.txt`) is written for Feather and much shorter than the ones big ad blockers
+use.
+
 ## Safety
 
 - **Chromium sandbox**: every site runs in a locked-down process, and the engine gets Microsoft's
@@ -192,10 +219,11 @@ Feather leaves that choice to Windows, so it doesn't drain the battery on every 
 - **Full screen**: when a page goes full screen, Feather shows "*site* is now full screen. Press
   Esc to exit." so a page can't pretend to be your desktop or another app.
 - **No password saving** and no form autofill in the browser.
-- **Downloads** go only to your Downloads folder, with cleaned-up file names, and are never
-  opened automatically. Programs, scripts, shortcuts and disk images (`.exe`, `.msi`, `.bat`,
-  `.ps1`, `.js`, `.lnk`, `.iso` and similar) are only saved after you say yes. "Show in folder"
-  asks Windows to highlight the file and never starts a program by name.
+- **Downloads** go only to your Downloads folder, with cleaned-up file names, and open only when
+  you click them. Programs, scripts, shortcuts and disk images (`.exe`, `.msi`, `.bat`, `.ps1`,
+  `.js`, `.lnk`, `.iso` and similar) are only saved after you say yes. Files stay marked as coming
+  from the web, so Windows makes its own checks when you open one. "Show in folder" asks Windows
+  to highlight the file and never starts a program by name.
 - Feather's own pages use a strict Content Security Policy, can't be framed, and show all
   website text as plain text.
 - Your saved data is written safely: a crash or power cut can't leave a half-written file, a
@@ -298,6 +326,7 @@ never take links meant for an installed Feather, so you can test next to the Fea
 | `src/engine.rs` | WebView2 hooks: navigation rules, pop-ups, shortcuts, sleep, memory |
 | `src/nav.rs` | Address bar input and the navigation safety rules (with tests) |
 | `src/pages.rs` | Serves the toolbar and Feather's own pages, with security headers |
+| `src/ads.rs`, `src/ads/` | The ad blocker: its rules (with tests), the list of ad networks, and the "no ad today" answers |
 | `src/store.rs` | Settings, bookmarks, history, downloads, saved tabs |
 | `src/smooth_video.js` | Picks a video format your graphics chip can decode (YouTube only) |
 | `ui/` | Toolbar and internal pages (HTML, CSS, JavaScript) |

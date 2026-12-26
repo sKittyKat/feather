@@ -34,6 +34,13 @@
     feather: () => { const s = svg("M228.84 17.00A159.95 159.95 0 0 1 219.90 100.62L131.06 100.62A10.08 10.08 0 0 0 131.06 120.79L210.35 120.79A159.95 159.95 0 0 1 60.13 202.00L25.13 237.00A11.52 11.52 0 0 1 8.84 220.70L50.49 179.05A228.51 228.51 0 0 1 228.84 17.00Z"); s.setAttribute("viewBox", "0 0 256 256"); s.classList.add("mark"); return s; },
     search: () => svg("M11.2 7a4.2 4.2 0 1 1-8.4 0 4.2 4.2 0 0 1 8.4 0z", "M10.2 10.2 14 14"),
     close: () => svg("M4.5 4.5l7 7", "M11.5 4.5l-7 7"),
+    image: () => svg("M2.5 3.5h11v9h-11z", "M3 11.2l3-3.2 2.2 2.2 2.3-2.4 2.7 2.8", "M5.6 6v.1"),
+    video: () => svg("M2.5 4h11v8h-11z", "M6.8 6.2v3.6L10 8z"),
+    audio: () => svg("M6 11.8V4l6.5-1.3v7.8", "M6 11.8a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0z", "M12.5 10.5a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0z"),
+    archive: () => svg("M3 2.5h10v11H3z", "M8 2.5v1.4M8 5.2v1.4", "M7 8.2h2v2.4H7z"),
+    document: () => svg("M4 2h5l3 3v9H4z", "M9 2v3h3", "M6 8.2h4M6 10.7h4"),
+    program: () => svg("M2.5 3h11v10h-11z", "M2.5 5.8h11", "M4.4 4.4v.1M6.2 4.4v.1"),
+    file: () => svg("M4 2h5l3 3v9H4z", "M9 2v3h3"),
     warn: () => svg("M8 2 14.5 13.5h-13z", "M8 6.5v3.2", "M8 11.6v.2"),
   };
 
@@ -96,7 +103,7 @@
       const seen = new Set(favorites.map((b) => b.url));
       tiles("Favorites", favorites);
       tiles("Frequently visited", data.top.filter((t) => !seen.has(t.url)).slice(0, 8));
-      app.append(el("p", { class: "note", text: "Trackers are blocked, background tabs sleep to save memory, and sites without HTTPS are flagged." }));
+      app.append(el("p", { class: "note", text: (data.block_ads ? "Ads and trackers" : "Trackers") + " are blocked, background tabs sleep to save memory, and sites without HTTPS are flagged." }));
     },
 
     history() {
@@ -154,34 +161,37 @@
       const list = el("div", { class: "card" });
       // Feather sends the new list once it is cleared.
       const clear = el("button", { class: "btn", text: "Clear list", onclick: () => send({ cmd: "downloads_clear" }) });
-      app.append(header("Downloads", "Files are saved to your Downloads folder and checked by Microsoft Defender SmartScreen. Feather never opens them for you.", clear), list);
+      app.append(header("Downloads", "Click a finished download to open it. Files go to your Downloads folder, and nothing opens by itself.", clear), list);
       // Rows are updated in place as downloads move on, so a pointer or focus on one isn't lost.
       const rows = new Map();
       const empty = el("div", { class: "empty", text: "No downloads" });
       function row(d) {
-        const r = { name: el("span", { class: "name" }), sub: el("span", { class: "sub" }), bar: el("div", { class: "bar", role: "progressbar" }, el("i")), status: el("span", { class: "state" }), act: null, state: "" };
-        r.el = el("div", { class: "row" }, letter(d.url, d.file), el("div", { class: "main" }, r.name, r.bar, r.sub), r.status);
+        const r = { name: el("span", { class: "name" }), status: el("span", { class: "status" }), from: el("span"), bar: el("div", { class: "bar", role: "progressbar" }, el("i")), acts: el("div", { class: "acts" }), state: "" };
+        // The row but its buttons is one button: a click opens the finished file.
+        r.open = el("button", { class: "open", onclick: () => send({ cmd: "download_open", id: d.id }) },
+          el("span", { class: "ic", "data-kind": d.kind }, (ICON[d.kind] || ICON.file)()), el("span", { class: "main" }, r.name, r.bar, el("span", { class: "sub", title: d.url }, r.status, r.from)));
+        r.el = el("div", { class: "row dl" }, r.open, r.acts);
         return r;
       }
       function update(r, d) {
-        const running = d.state === "in_progress";
+        const running = d.state === "in_progress", state = d.gone ? "gone" : d.state;
+        const day = fmtDay(d.started);
+        r.el.dataset.state = state;
         r.name.textContent = d.file || "(unnamed file)";
-        r.sub.textContent = d.url;
         r.status.textContent = d.status;
-        r.status.className = "state" + (d.state === "failed" || d.state === "cancelled" ? " failed" : "");
+        r.from.textContent = ["", hostOf(d.url), running ? "" : (day === "Today" ? "" : day + ", ") + fmtTime(d.started)].filter((s, i) => !i || s).join(" \u00b7 ");
+        r.open.disabled = state !== "done";
+        r.open.title = state === "done" ? "Open " + d.file : d.file;
         r.bar.hidden = !running;
         r.bar.classList.toggle("unknown", running && d.percent == null);
         r.bar.firstChild.style.transform = running && d.percent != null ? `scaleX(${(d.percent / 100).toFixed(4)})` : "";
         r.bar.setAttribute("aria-label", d.file);
         if (d.percent != null) r.bar.setAttribute("aria-valuenow", String(Math.floor(d.percent)));
         else r.bar.removeAttribute("aria-valuenow");
-        if (r.state === d.state) return;
-        r.state = d.state;
-        r.act?.remove();
-        r.act = running ? el("button", { class: "btn", text: "Cancel", onclick: () => send({ cmd: "download_cancel", id: d.id }) })
-          : d.state === "done" ? el("button", { class: "btn", text: "Show in folder", onclick: () => send({ cmd: "download_show", id: d.id }) })
-          : null;
-        if (r.act) r.el.append(r.act);
+        if (r.state === state) return;
+        r.state = state;
+        const [text, cmd] = running ? ["Cancel", "download_cancel"] : state === "done" ? ["Show in folder", "download_show"] : ["Download again", "download_retry"];
+        r.acts.replaceChildren(el("button", { class: "btn", text, "aria-label": text + ": " + d.file, onclick: () => send({ cmd, id: d.id }) }));
       }
       function draw(items) {
         if (!items.length) { list.replaceChildren(empty); rows.clear(); return; }
@@ -219,6 +229,12 @@
         sel.value = String(s[key]);
         return el("div", { class: "set" }, el("div", { class: "label" }, el("div", { text: title }), el("div", { text: desc })), sel);
       };
+      // The sites where you allowed ads, each with a button to block them again.
+      const allowedSites = () => (s.ads_allowed || []).map((site) => {
+        const row = el("div", { class: "set" }, el("div", { class: "label" }, el("div", { text: site }), el("div", { text: "Ads allowed on this site" })),
+          el("button", { class: "btn", text: "Block ads", "aria-label": "Block ads on " + site, onclick: () => { send({ cmd: "set", key: "block_ads_on", value: site }); row.remove(); } }));
+        return row;
+      });
       app.append(
         header("Settings", "Changes are saved right away."),
         el("h2", { text: "Search and startup" }),
@@ -230,8 +246,10 @@
         el("h2", { text: "Privacy and security" }),
         el("div", { class: "card" },
           toggle("https_first", "Always use secure connections", "Upgrades sites to HTTPS and warns you before loading a site that doesn't support it"),
-          choice("tracking_prevention", "Tracking prevention", "Blocks trackers and many ads. Strict blocks the most, but also breaks some sign-in buttons such as \u201cContinue with Facebook\u201d", [["strict", "Strict"], ["balanced", "Balanced"], ["basic", "Basic"], ["off", "Off"]]),
+          choice("tracking_prevention", "Tracking prevention", "Blocks trackers. Strict blocks the most, but also breaks some sign-in buttons such as \u201cContinue with Facebook\u201d", [["strict", "Strict"], ["balanced", "Balanced"], ["basic", "Basic"], ["off", "Off"]]),
           toggle("smartscreen", "Microsoft Defender SmartScreen", "Warns about phishing sites and dangerous downloads"),
+          toggle("block_ads", "Block ads", "Blocks ads, video ads and pop-up ads, in incognito tabs too. Reload open pages to see a change. If a site doesn’t work, turn off “Block ads on this site” in the ⋯ menu"),
+          ...allowedSites(),
           toggle("block_popups", "Block pop-ups", "Only windows you open by clicking are allowed"),
           el("div", { class: "set" }, el("div", { class: "label" }, el("div", { text: "Clear browsing data" }), el("div", { text: "History, download list, cookies, cache and site data" })),
             el("button", { class: "btn danger", text: "Clear…", onclick: () => send({ cmd: "clear_data" }) }))),
@@ -264,7 +282,8 @@
         el("div", { class: "card" }, el("ul", { class: "points" },
           ...[
             "Every site runs in Chromium's sandbox, each site in its own process.",
-            "Tracking prevention blocks trackers and many ads (Balanced by default; Strict blocks more).",
+            "The ad blocker answers requests to ad networks itself, so they never leave your computer. It also stops pop-up ads.",
+            "Tracking prevention blocks trackers (Balanced by default; Strict blocks more).",
             "Microsoft Defender SmartScreen checks for phishing sites and dangerous downloads.",
             "Sites are upgraded to HTTPS; you are warned before any site without it loads.",
             "Websites cannot open Feather's own pages, local files, or apps on your computer.",

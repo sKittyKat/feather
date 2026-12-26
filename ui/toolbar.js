@@ -342,20 +342,26 @@
   }
 
   function downloadRow(d) {
-    const r = { el: el("div", "dl-row"), name: el("span", "name"), bar: el("div", "bar"), sub: el("span", "sub"), act: null, state: "" };
+    // The whole row but its button is one button: a click opens the finished file.
+    const r = { el: el("div", "dl-row"), open: el("button", "open"), name: el("span", "name"), bar: el("div", "bar"), sub: el("span", "sub"), acts: el("div", "acts"), state: "" };
     const ic = el("span", "ic");
-    ic.append(icon("file"));
+    ic.dataset.kind = d.kind;
+    ic.append(icon(d.kind || "file"));
     r.bar.append(el("i"));
-    const main = el("div", "main");
+    const main = el("span", "main");
     main.append(r.name, r.bar, r.sub);
-    r.el.append(ic, main);
+    r.open.append(ic, main);
+    r.open.addEventListener("click", () => { send({ cmd: "download_open", id: d.id }); closeDownloads(false); });
+    r.el.append(r.open, r.acts);
     return r;
   }
 
   function updateRow(r, d) {
-    r.el.dataset.state = d.state;
+    const state = d.gone ? "gone" : d.state;
+    r.el.dataset.state = state;
     r.name.textContent = d.file || "(unnamed file)";
-    r.name.title = d.file;
+    r.open.disabled = state !== "done";
+    r.open.title = state === "done" ? `Open ${d.file}` : d.file;
     r.sub.textContent = d.status;
     const running = d.state === "in_progress";
     r.bar.hidden = !running;
@@ -365,20 +371,17 @@
     r.bar.setAttribute("aria-label", d.file);
     if (d.percent != null) r.bar.setAttribute("aria-valuenow", String(Math.floor(d.percent)));
     else r.bar.removeAttribute("aria-valuenow");
-    if (r.state === d.state) return;
-    r.state = d.state;
-    r.act?.remove();
-    r.act = null;
-    if (running || d.state === "done") {
-      const b = el("button", "icon small act");
-      const what = running ? "Cancel download" : "Show in folder";
-      b.title = what;
-      b.setAttribute("aria-label", `${what}: ${d.file}`);
-      b.append(icon(running ? "close" : "folder"));
-      b.addEventListener("click", () => send({ cmd: running ? "download_cancel" : "download_show", id: d.id }));
-      r.act = b;
-      r.el.append(b);
-    }
+    if (r.state === state) return;
+    r.state = state;
+    const [what, cmd, pic] = running ? ["Cancel download", "download_cancel", "close"]
+      : state === "done" ? ["Show in folder", "download_show", "folder"]
+      : ["Download again", "download_retry", "retry"];
+    const b = el("button", "icon small act");
+    b.title = what;
+    b.setAttribute("aria-label", `${what}: ${d.file}`);
+    b.append(icon(pic));
+    b.addEventListener("click", () => send({ cmd, id: d.id }));
+    r.acts.replaceChildren(b);
   }
 
   // Rows are updated in place, so a pointer or keyboard focus on one isn't lost every half second.
@@ -410,6 +413,7 @@
     const right = dl.getBoundingClientRect().right;
     dlBox.style.marginLeft = Math.max(4, Math.min(right - dlBox.offsetWidth, innerWidth - dlBox.offsetWidth - 4)) + "px";
     renderDownloads(downloads);
+    send({ cmd: "downloads_look" });
   }
 
   function closeDownloads(refocus) {
@@ -651,12 +655,20 @@
     downloads: (items) => renderDownloads(Array.isArray(items) ? items : []),
     // A download started or ended: the panel, when open, already shows it.
     downloadToast: (msg) => { if (dlPanel.hidden) window.feather.toast(msg); },
-    toast: (msg) => {
+    // With a button, the note stays longer, and pressing it sends `cmd` to Feather.
+    toast: (msg, button, cmd) => {
+      const hide = () => { toast.hidden = true; syncExtra(); };
       toast.textContent = msg;
+      if (button) {
+        const b = document.createElement("button");
+        b.textContent = button;
+        b.addEventListener("click", () => { clearTimeout(toastTimer); hide(); send({ cmd }); });
+        toast.append(b);
+      }
       toast.hidden = false;
       syncExtra();
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { toast.hidden = true; syncExtra(); }, 3200);
+      toastTimer = setTimeout(hide, button ? 6000 : 3200);
     },
     // Whether the window is maximized and in front, for the window buttons.
     frame: (maximized, active) => {

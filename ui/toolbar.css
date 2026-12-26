@@ -247,16 +247,34 @@ html.see-through, html.see-through body { background: transparent; }
   border-radius: 12px;
   box-shadow: var(--card-shadow);
 }
-#dl-panel .list { max-height: 296px; overflow-y: auto; }
-.dl-row { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 6px 6px 6px 10px; border-radius: 8px; }
+#dl-panel .list { max-height: 330px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, currentColor 28%, transparent) transparent; }
+.dl-row { display: flex; align-items: center; min-height: 54px; margin: 0 6px; padding-right: 6px; border-radius: 8px; }
 .dl-row:hover { background: var(--hover); }
-.dl-row .ic { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: var(--hover); color: var(--muted); flex: none; }
-.dl-row .ic svg { width: 15px; height: 15px; }
+.dl-row .open {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px;
+  padding: 7px 8px; border: 0; border-radius: 8px; background: transparent; text-align: left;
+}
+.dl-row .open:not(:disabled) { cursor: pointer; }
+.dl-row .open:not(:disabled):hover .name { color: var(--accent); }
+.dl-row .open:not(:disabled):active { background: var(--hover); }
+.dl-row .open:focus-visible { outline-offset: -2px; }
+.dl-row .ic {
+  display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; flex: none;
+  color: var(--tint, var(--muted)); background: color-mix(in srgb, var(--tint, var(--muted)) 15%, transparent);
+}
+.dl-row .ic svg { width: 17px; height: 17px; }
+[data-kind="image"] { --tint: #30b14e; }
+[data-kind="video"] { --tint: #bf5af2; }
+[data-kind="audio"] { --tint: #ff375f; }
+[data-kind="archive"] { --tint: #ff9f0a; }
+[data-kind="document"] { --tint: #0a84ff; }
 .dl-row .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .dl-row .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dl-row .sub { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.dl-row[data-state="failed"] .sub, .dl-row[data-state="cancelled"] .sub { color: var(--danger); }
-.dl-row[data-state="failed"] .name, .dl-row[data-state="cancelled"] .name { color: var(--muted); }
+.dl-row[data-state="failed"] .sub { color: var(--danger); }
+.dl-row[data-state="failed"] .name, .dl-row[data-state="cancelled"] .name, .dl-row[data-state="gone"] .name { color: var(--muted); }
+.dl-row[data-state="gone"] .name { text-decoration: line-through; }
+.dl-row[data-state="gone"] .ic { filter: grayscale(1); opacity: .6; }
 .bar { position: relative; height: 3px; border-radius: 2px; background: color-mix(in srgb, currentColor 13%, transparent); overflow: hidden; }
 /* The bar moves only by transform, so a running download never makes the toolbar lay itself out
    again. */
@@ -380,6 +398,14 @@ body.drop-target.single #omni { box-shadow: 0 0 0 2px var(--accent); }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   pointer-events: none;
 }
+#toast button {
+  border: 0;
+  margin-left: 10px; height: 24px; padding: 0 12px;
+  border-radius: 12px; background: var(--hover);
+  color: var(--accent); font: inherit; font-weight: 500;
+  pointer-events: auto;
+}
+#toast button:hover { background: var(--accent-fill); color: var(--on-accent); }
 
 /* ---------- full-screen notice: the whole toolbar view becomes this one bar ---------- */
 #notice { display: none; }
