@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-27 03:38 · 87 completed · 2 in progress · 0 not started
+Updated 2026-12-27 03:40 · 88 completed · 1 in progress · 0 not started
 
 ## To do
 
@@ -172,4 +172,4 @@ Updated 2026-12-27 03:38 · 87 completed · 2 in progress · 0 not started
 | # | Task | Status | Completed |
 |---|------|--------|-----------|
 | 87 | Ad and pop-up blocker that sites don't notice | Completed | 2026-12-27 03:37 |
-| 89 | Release the ad blocker and clickable downloads as 0.1.6, and update your Feather | In Progress |  |
+| 89 | Release the ad blocker and clickable downloads as 0.1.6, and update your Feather | Completed | 2026-12-27 03:40 |
